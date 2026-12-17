@@ -18,7 +18,9 @@ from typing import AsyncIterator, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 from sqlalchemy import func, inspect as sa_inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -835,3 +837,52 @@ async def analytics_report(session: AsyncSession = Depends(_session)):
         total_prints=total_prints or 0,
         active_booths=active_booths or 0,
     )
+
+
+# ── built React Admin Dashboard (SPA static hosting) ────────────────────────
+
+def _resolve_admin_dist() -> Optional[Path]:
+    from app_core.config import BASE_DIR
+
+    candidates = [
+        Path(__file__).resolve().parent.parent / "admin_dashboard" / "dist",
+        BASE_DIR / "admin_dashboard" / "dist",
+        BASE_DIR / "src" / "admin_dashboard" / "dist",
+    ]
+    for candidate in candidates:
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+_ADMIN_DIST = _resolve_admin_dist()
+if _ADMIN_DIST is not None and (_ADMIN_DIST / "assets").is_dir():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=str(_ADMIN_DIST / "assets")),
+        name="admin-assets",
+    )
+
+
+@app.get("/", include_in_schema=False)
+async def serve_admin_root():
+    if _ADMIN_DIST is None:
+        return JSONResponse(
+            {
+                "status": "ok",
+                "message": "Admin Dashboard not built yet. Run: npm --prefix src/admin_dashboard run build",
+            }
+        )
+    return FileResponse(str(_ADMIN_DIST / "index.html"))
+
+
+@app.get("/{spa_path:path}", include_in_schema=False)
+async def serve_admin_spa(spa_path: str):
+    if spa_path.startswith(("api/", "g/")) or spa_path in ("api", "g"):
+        raise HTTPException(status_code=404, detail="Not found")
+    if _ADMIN_DIST is None:
+        raise HTTPException(status_code=404, detail="Admin Dashboard not built")
+    candidate = (_ADMIN_DIST / spa_path).resolve()
+    if candidate.is_file() and candidate.is_relative_to(_ADMIN_DIST.resolve()):
+        return FileResponse(str(candidate))
+    return FileResponse(str(_ADMIN_DIST / "index.html"))

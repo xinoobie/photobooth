@@ -33,7 +33,6 @@ CREATE TABLE IF NOT EXISTS galleries (
     share_code    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_galleries_session ON galleries(session_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_galleries_share_code ON galleries(share_code);
 
 CREATE TABLE IF NOT EXISTS upload_queue (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -83,10 +82,10 @@ class DeliveryStore:
             }
             if "share_code" not in cols:
                 con.execute("ALTER TABLE galleries ADD COLUMN share_code TEXT")
-                con.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_galleries_share_code "
-                    "ON galleries(share_code)"
-                )
+            con.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_galleries_share_code "
+                "ON galleries(share_code)"
+            )
 
     # ── galleries ───────────────────────────────────────────────────────────
 
