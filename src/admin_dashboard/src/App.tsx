@@ -14,6 +14,9 @@ import Users from "./pages/Users";
 import Settings from "./pages/Settings";
 import Printing from "./pages/Printing";
 import AuditLogs from "./pages/AuditLogs";
+import FilterManagement from "./pages/FilterManagement";
+import TemplateManagement from "./pages/TemplateManagement";
+import PaymentManagement from "./pages/PaymentManagement";
 
 function Protected() {
   const token = localStorage.getItem("admin_token");
@@ -39,6 +42,9 @@ export default function App() {
         <Route path="audit" element={<AuditLogs />} />
         <Route path="settings" element={<Settings />} />
         <Route path="printing" element={<Printing />} />
+        <Route path="filters" element={<FilterManagement />} />
+        <Route path="templates" element={<TemplateManagement />} />
+        <Route path="payment-config" element={<PaymentManagement />} />
       </Route>
       <Route path="*" element={<Dashboard />} />
     </Routes>

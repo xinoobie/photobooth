@@ -132,6 +132,24 @@ class ImageProcessingPipeline:
         """Render a non-destructive preview using the canonical pipeline."""
         return self._active.apply_spec(image, spec)
 
+    def render_before_after(
+        self,
+        image: Image.Image,
+        spec: EditSpec,
+        *,
+        split: float = 0.5,
+    ) -> Image.Image:
+        """Return a side-by-side split image (left=original, right=edited) for before/after preview."""
+        clamped = max(0.0, min(1.0, float(split)))
+        after = self.render_preview(image, spec)
+        before = image.convert("RGB").resize(after.size, Image.LANCZOS)
+        w, h = after.size
+        cut = int(round(w * clamped))
+        combined = after.copy()
+        if cut > 0:
+            combined.paste(before.crop((0, 0, cut, h)), (0, 0))
+        return combined
+
     def render_final(
         self,
         source_path: str | Path,

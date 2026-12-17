@@ -34,7 +34,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import AsyncIterator, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -44,7 +44,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app_core.config import Config
 from app_core.logging_config import get_logger
 from database.database import get_db
-from database.models import Session as DBSession, Transaction as DBTransaction
+from database.models import (
+    Session as DBSession,
+    SystemSetting,
+    Transaction as DBTransaction,
+)
+from api.audit_logger import record_audit
 from payment_engine.lifecycle import (
     apply_cancelled_event as _apply_cancelled_event,
     apply_expired_event as _apply_expired_event,
@@ -60,6 +65,11 @@ from payment_engine.providers import (
     MidtransQrisProvider,
     PaymentEvent,
     SimulationProvider,
+    VALID_ACTIVE_PROVIDERS,
+    XenditSandboxProvider,
+    get_active_provider_name,
+    is_production_payment_mode,
+    is_simulation_allowed,
     list_providers,
 )
 from api.auth import (
@@ -138,6 +148,10 @@ class WebhookOut(BaseModel):
 
 class RefundIn(BaseModel):
     amount: Optional[float] = Field(default=None, ge=0, description="omit for full refund")
+
+
+class PaymentProviderConfigIn(BaseModel):
+    active_provider: str = Field(..., description="midtrans | xendit | simulation | none")
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -223,6 +237,120 @@ async def _get_payment_by_order_ref(session: AsyncSession, order_ref: str) -> Op
 
 
 # ── endpoints ──────────────────────────────────────────────────────────────
+
+async def _read_stored_active_provider(session: AsyncSession) -> Optional[str]:
+    row = (
+        await session.execute(
+            select(SystemSetting).where(SystemSetting.key == "active_payment_provider")
+        )
+    ).scalars().first()
+    return row.value.strip().lower() if row and row.value else None
+
+
+@router.get("/config", dependencies=[Depends(require_operator)])
+async def get_payment_config(session: AsyncSession = Depends(_session)):
+    """Return PID-2 Option A single-active-provider configuration & readiness (zero secrets)."""
+    stored = await _read_stored_active_provider(session)
+    active = get_active_provider_name(stored)
+    midtrans = _get_midtrans_provider()
+    xendit = XenditSandboxProvider()
+    prod = is_production_payment_mode()
+
+    err_rows = (
+        await session.execute(
+            text(
+                "SELECT id, order_ref, event_type, validation_status, "
+                "validation_notes AS validation_reason, "
+                "provider_id, received_at FROM payment_events "
+                "WHERE validation_status = 'rejected' OR event_type IN ('payment.failed', 'payment.expired') "
+                "ORDER BY id DESC LIMIT 20"
+            )
+        )
+    ).mappings().all()
+
+    return {
+        "policy": "PID-2 Option A: Single Active Payment Provider",
+        "active_provider": active,
+        "allowed_providers": list(VALID_ACTIVE_PROVIDERS),
+        "production_mode": prod,
+        "providers": {
+            "midtrans": {
+                "configured": midtrans.is_configured,
+                "is_production": midtrans.is_production,
+                "acquirer": midtrans.acquirer,
+                "expiry_minutes": midtrans.expiry_minutes,
+            },
+            "xendit": {
+                "configured": xendit.is_configured,
+                "sandbox_only": True,
+            },
+            "simulation": {
+                "allowed": (not prod) and is_simulation_allowed(),
+                "blocked_in_production": True,
+            },
+        },
+        "recent_errors": [dict(r) for r in err_rows],
+    }
+
+
+@router.put("/config")
+async def update_payment_config(
+    payload: PaymentProviderConfigIn,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
+):
+    """Set the SINGLE active payment provider (PID-2 Option A, admin-only, audited)."""
+    chosen = (payload.active_provider or "").strip().lower()
+    if chosen not in VALID_ACTIVE_PROVIDERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid provider '{chosen}'. Allowed: {', '.join(VALID_ACTIVE_PROVIDERS)}",
+        )
+    if chosen == "simulation" and is_production_payment_mode():
+        raise HTTPException(
+            status_code=400,
+            detail="Simulation provider cannot be enabled in production mode (PID-2 Option A)",
+        )
+    if chosen == "midtrans" and not _get_midtrans_provider().is_configured:
+        raise HTTPException(
+            status_code=400,
+            detail="Midtrans cannot be activated before MIDTRANS_SERVER_KEY is configured in environment",
+        )
+    if chosen == "xendit" and not XenditSandboxProvider().is_configured:
+        raise HTTPException(
+            status_code=400,
+            detail="Xendit cannot be activated before XENDIT_API_KEY is configured in environment",
+        )
+
+    before = await _read_stored_active_provider(session)
+    row = (
+        await session.execute(
+            select(SystemSetting).where(SystemSetting.key == "active_payment_provider")
+        )
+    ).scalars().first()
+    if row is None:
+        session.add(
+            SystemSetting(
+                key="active_payment_provider",
+                value=chosen,
+                description="PID-2 Option A single active payment provider",
+            )
+        )
+    else:
+        row.value = chosen
+
+    await record_audit(
+        session,
+        action="payment.provider_config_updated",
+        user_id=actor["id"],
+        target_type="payment_config",
+        before={"active_provider": before},
+        after={"active_provider": chosen},
+        request=request,
+    )
+    await session.commit()
+    return await get_payment_config(session)
 
 @router.post("/{session_id}/start", response_model=StartPayOut,
              dependencies=[Depends(require_operator)])

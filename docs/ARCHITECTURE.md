@@ -398,3 +398,17 @@ Backend: FastAPI.
 | 7 | Commercial Release | Installer, backup, recovery, hardware compatibility |
 
 Full details in `docs/ROADMAP.md`.
+
+---
+
+## 11. 2026-12-17 Consolidation & Master Prompt Alignment Addendum
+
+The completed 13-phase consolidation (`docs/xinoobie-photobooth-master-architecture.md` and `docs/DECISIONS.md`) finalized the production architecture on the PySide6 + FastAPI + SQLite (WAL) + React/TypeScript Admin Dashboard stack:
+
+- **Strict AST Package Boundaries**: `src/app_core/boundaries.py` enforces acyclic layering (`0` forbidden edges, `0` tracked legacy exceptions).
+- **Immutable Entitlements**: Payment settlement writes exactly one frozen entitlement snapshot (`src/photo_session_engine/entitlement.py`) before capture activation; subsequent package changes never mutate active sessions.
+- **PID-2 Option A Single Active Payment Provider**: Admin-controlled single active provider (`GET/PUT /api/payment/config`, `resolve_active_provider()`) with zero silent fallback, strict production simulation block, and Midtrans Core API v2 dynamic QRIS + non-blocking auto-polling (`src/payment_engine/providers.py`).
+- **Hybrid Non-Destructive Image Engine**: 12 mandatory algorithmic studio filters (`Natural Skin`, `Smooth Skin`, `Flawless Skin`, `Soft Glow`, `Bright Portrait`, `High Contrast`, `Warm Tone`, `Cool Tone`, `Soft Shadow`, `Flash Effect`, `Makeup Enhancement`, `Wide Angle Effect`) + `Soft Flash Beauty` + before/after split preview via `ImageProcessingPipeline`.
+- **Customer & Admin Gallery Delivery**: Opaque signed tokens, unique 6-character share codes, ZIP download-all (`/api/gallery/{id}/download-all`), per-IP rate limiting, and responsive mobile web gallery (`/g/{id}`, `/g/code/{code}`).
+- **Admin Dashboard (16 Modules)**: Complete React/TypeScript management UI including Dashboard, Packages, Filters, Templates, Payment Config, Hardware, Printing, Storage, Sessions, Transactions, Delivery, Vouchers, Analytics, Users, Audit Logs, and Settings.
+- **Windows Release Packaging**: PyInstaller one-folder bundle (`sys._MEIPASS` aware), self-contained Portable ZIP, NSIS script, `build-metadata.json`, `SHA256SUMS.txt`, and `docs/RELEASE_AND_ROLLBACK.md`.

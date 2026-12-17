@@ -770,6 +770,75 @@ class MidtransQrisProvider(LiveProvider):
         )
 
 
+VALID_ACTIVE_PROVIDERS: tuple[str, ...] = ("midtrans", "xendit", "simulation", "none")
+
+
+def is_production_payment_mode() -> bool:
+    """Return True when APP_ENV / XINOOBIE_ENV is production."""
+    env = (os.environ.get("APP_ENV") or os.environ.get("XINOOBIE_ENV") or "").strip().lower()
+    return env in ("production", "prod")
+
+
+def get_active_provider_name(override: Optional[str] = None) -> str:
+    """Resolve the single configured active provider name (PID-2 Option A)."""
+    raw = override
+    if raw is None:
+        raw = os.environ.get("ACTIVE_PAYMENT_PROVIDER")
+    if not raw:
+        cfg = Config.instance().payment_settings or {}
+        raw = cfg.get("active_provider")
+    name = str(raw or "").strip().lower()
+    if name in VALID_ACTIVE_PROVIDERS:
+        return name
+    # Explicit default: simulation only when test mode is enabled and not in production
+    if not is_production_payment_mode() and is_simulation_allowed():
+        return "simulation"
+    if MidtransQrisProvider().is_configured:
+        return "midtrans"
+    return "none"
+
+
+def resolve_active_provider(configured_name: Optional[str] = None) -> PaymentProvider:
+    """Enforce PID-2 Option A: return the SINGLE active provider with ZERO silent fallback.
+
+    * Production mode strictly rejects ``simulation``.
+    * Missing credentials fail closed with ``ProviderNotConfiguredError``.
+    * Never falls back to another acquirer or simulation.
+    """
+    name = get_active_provider_name(configured_name)
+    if name == "none":
+        raise ProviderNotConfiguredError("No active payment provider is configured")
+    if name == "simulation":
+        if is_production_payment_mode():
+            raise SimulationNotAllowedError(
+                "Simulation payment provider is strictly forbidden in production mode"
+            )
+        if not is_simulation_allowed():
+            raise SimulationNotAllowedError(
+                "Simulation payment provider requires explicit test mode (PAYMENT_TEST_MODE=1)"
+            )
+        return _PROVIDERS["Simulation"]
+    if name == "midtrans":
+        provider = _PROVIDERS["MidtransQRIS"]
+        if not provider.is_configured:
+            raise ProviderNotConfiguredError(
+                "Active provider 'midtrans' is not configured (set MIDTRANS_SERVER_KEY)"
+            )
+        return provider
+    if name == "xendit":
+        provider = _PROVIDERS["Xendit"]
+        if not provider.is_configured:
+            raise ProviderNotConfiguredError(
+                "Active provider 'xendit' is not configured (set XENDIT_API_KEY)"
+            )
+        if getattr(provider, "is_sandbox", False) and not is_simulation_allowed():
+            raise SimulationNotAllowedError(
+                "Xendit sandbox provider requires explicit test mode"
+            )
+        return provider
+    raise ProviderNotConfiguredError(f"Unknown payment provider: {name}")
+
+
 # seed providers (order matters: simulation first as fallback)
 register_provider(SimulationProvider())
 register_provider(MidtransSandboxProvider())
@@ -781,5 +850,7 @@ __all__ = [
     "SimulationProvider", "LiveProvider",
     "MidtransAPIError", "MidtransQrisProvider",
     "MidtransSandboxProvider", "XenditSandboxProvider",
+    "VALID_ACTIVE_PROVIDERS", "is_production_payment_mode",
+    "get_active_provider_name", "resolve_active_provider",
     "list_providers", "get_provider", "available_providers",
 ]

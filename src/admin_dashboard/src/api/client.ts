@@ -225,6 +225,44 @@ export const api = {
   printPreview: (photoPath: string, paperSize = "4x6", resolution = 300): Promise<PreviewInfo> =>
     api.post<PreviewInfo>("/print/preview",
       { photo_path: photoPath, paper_size: paperSize, resolution }),
+
+  // ---- creative: filters & templates (Master Prompt §10) ----
+  getFilterCatalog: (): Promise<Array<{ name: string; key: string; required_master: boolean; default_intensity: number }>> =>
+    api.get("/creative/filters/catalog"),
+  listCreativeFilters: (): Promise<Array<{ id: number; name: string; key: string; description?: string; parameters?: Record<string, unknown>; is_enabled: boolean; order_index: number }>> =>
+    api.get("/creative/filters"),
+  createCreativeFilter: (body: { name: string; key: string; description?: string; parameters?: Record<string, unknown>; is_enabled?: boolean; order_index?: number }) =>
+    api.post("/creative/filters", body),
+  updateCreativeFilter: (id: number, body: { name?: string; description?: string; parameters?: Record<string, unknown>; is_enabled?: boolean; order_index?: number }) =>
+    api.put(`/creative/filters/${id}`, body),
+  listCreativeFrames: (): Promise<Array<{ id: number; name: string; description?: string; image_path: string; category?: string; is_enabled: boolean; price?: number; sort_order: number }>> =>
+    api.get("/creative/frames"),
+  createCreativeFrame: (body: { name: string; image_path: string; description?: string; category?: string; is_enabled?: boolean; price?: number }) =>
+    api.post("/creative/frames", body),
+  updateCreativeFrame: (id: number, body: { is_enabled?: boolean; name?: string; price?: number }) =>
+    api.put(`/creative/frames/${id}`, body),
+  listCreativeLayouts: (): Promise<Array<{ id: number; name: string; type: string; width: number; height: number; photo_count: number; is_enabled: boolean }>> =>
+    api.get("/creative/layouts"),
+  createCreativeLayout: (body: { name: string; type: string; width: number; height: number; photo_count: number; description?: string; is_enabled?: boolean }) =>
+    api.post("/creative/layouts", body),
+
+  // ---- payment management (PID-2 Option A: Single Active Provider) ----
+  getPaymentConfig: (): Promise<{
+    policy: string;
+    active_provider: string;
+    allowed_providers: string[];
+    production_mode: boolean;
+    providers: Record<string, Record<string, unknown>>;
+    recent_errors: Array<Record<string, unknown>>;
+  }> => api.get("/payment/config"),
+  updatePaymentConfig: (active_provider: string): Promise<{
+    policy: string;
+    active_provider: string;
+    allowed_providers: string[];
+    production_mode: boolean;
+    providers: Record<string, Record<string, unknown>>;
+    recent_errors: Array<Record<string, unknown>>;
+  }> => api.put("/payment/config", { active_provider }),
 };
 
 export default api;

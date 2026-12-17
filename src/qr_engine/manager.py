@@ -11,6 +11,7 @@ Features (master prompt §10):
 from __future__ import annotations
 
 import os
+import secrets
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
@@ -37,6 +38,13 @@ def _delivery_base_url() -> str:
     return Config.instance().delivery_base_url
 
 
+_SHARE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _generate_share_code(length: int = 6) -> str:
+    return "".join(secrets.choice(_SHARE_CODE_ALPHABET) for _ in range(length))
+
+
 @dataclass
 class DigitalGallery:
     """A digital gallery for a session (password stored only as a hash)."""
@@ -51,6 +59,7 @@ class DigitalGallery:
     is_public: bool = False
     is_active: bool = True
     photo_paths: list[str] = field(default_factory=list)
+    share_code: str = ""
 
     @property
     def is_expired(self) -> bool:
@@ -93,6 +102,9 @@ class QRManager:
         now = datetime.now(timezone.utc)
         expires_at = (now + timedelta(days=days_to_expire)
                       if days_to_expire is not None else None)
+        share_code = _generate_share_code(6)
+        while self.store.get_gallery_by_share_code(share_code) is not None:
+            share_code = _generate_share_code(6)
         gallery = DigitalGallery(
             gallery_id=gallery_id,
             session_id=session_id,
@@ -105,10 +117,11 @@ class QRManager:
             is_public=is_public,
             is_active=True,
             photo_paths=list(photo_paths),
+            share_code=share_code,
         )
         self._persist(gallery)
-        logger.info("Digital gallery created: %s (session=%s, expires=%s)",
-                    gallery_id, session_id, expires_at)
+        logger.info("Digital gallery created: %s (session=%s, code=%s, expires=%s)",
+                    gallery_id, session_id, share_code, expires_at)
         return gallery
 
     def _persist(self, gallery: DigitalGallery) -> None:
@@ -124,6 +137,7 @@ class QRManager:
             "is_public": gallery.is_public,
             "is_active": gallery.is_active,
             "photo_paths": gallery.photo_paths,
+            "share_code": gallery.share_code or _generate_share_code(6),
         })
 
     def _from_record(self, rec: dict) -> DigitalGallery:
@@ -139,10 +153,15 @@ class QRManager:
             is_public=rec.get("is_public", False),
             is_active=rec.get("is_active", True),
             photo_paths=rec.get("photo_paths", []),
+            share_code=rec.get("share_code") or "",
         )
 
     def get_gallery(self, gallery_id: str) -> Optional[DigitalGallery]:
         rec = self.store.get_gallery(gallery_id)
+        return self._from_record(rec) if rec else None
+
+    def get_gallery_by_share_code(self, share_code: str) -> Optional[DigitalGallery]:
+        rec = self.store.get_gallery_by_share_code(share_code)
         return self._from_record(rec) if rec else None
 
     def get_galleries_by_session(self, session_id: str) -> list[DigitalGallery]:

@@ -29,9 +29,11 @@ CREATE TABLE IF NOT EXISTS galleries (
     password_hash TEXT,
     is_public     INTEGER NOT NULL DEFAULT 0,
     is_active     INTEGER NOT NULL DEFAULT 1,
-    photo_paths   TEXT NOT NULL DEFAULT '[]'
+    photo_paths   TEXT NOT NULL DEFAULT '[]',
+    share_code    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_galleries_session ON galleries(session_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_galleries_share_code ON galleries(share_code);
 
 CREATE TABLE IF NOT EXISTS upload_queue (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -75,6 +77,16 @@ class DeliveryStore:
     def _init_schema(self) -> None:
         with self._lock, self._connect() as con:
             con.executescript(_SCHEMA)
+            cols = {
+                row["name"]
+                for row in con.execute("PRAGMA table_info(galleries)").fetchall()
+            }
+            if "share_code" not in cols:
+                con.execute("ALTER TABLE galleries ADD COLUMN share_code TEXT")
+                con.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_galleries_share_code "
+                    "ON galleries(share_code)"
+                )
 
     # ── galleries ───────────────────────────────────────────────────────────
 
@@ -84,16 +96,17 @@ class DeliveryStore:
                 """
                 INSERT INTO galleries (gallery_id, session_id, creator_id, title,
                     description, created_at, expires_at, password_hash, is_public,
-                    is_active, photo_paths)
+                    is_active, photo_paths, share_code)
                 VALUES (:gallery_id, :session_id, :creator_id, :title, :description,
                     :created_at, :expires_at, :password_hash, :is_public, :is_active,
-                    :photo_paths)
+                    :photo_paths, :share_code)
                 ON CONFLICT(gallery_id) DO UPDATE SET
                     expires_at=excluded.expires_at,
                     password_hash=excluded.password_hash,
                     is_public=excluded.is_public,
                     is_active=excluded.is_active,
-                    photo_paths=excluded.photo_paths
+                    photo_paths=excluded.photo_paths,
+                    share_code=COALESCE(galleries.share_code, excluded.share_code)
                 """,
                 {
                     "gallery_id": gallery["gallery_id"],
@@ -107,6 +120,7 @@ class DeliveryStore:
                     "is_public": int(gallery.get("is_public", False)),
                     "is_active": int(gallery.get("is_active", True)),
                     "photo_paths": json.dumps(gallery.get("photo_paths", [])),
+                    "share_code": gallery.get("share_code"),
                 },
             )
 
@@ -114,6 +128,16 @@ class DeliveryStore:
         with self._lock, self._connect() as con:
             row = con.execute(
                 "SELECT * FROM galleries WHERE gallery_id=?", (gallery_id,)
+            ).fetchone()
+        return self._row_to_gallery(row) if row else None
+
+    def get_gallery_by_share_code(self, share_code: str) -> Optional[dict]:
+        code = (share_code or "").strip().upper()
+        if not code:
+            return None
+        with self._lock, self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM galleries WHERE UPPER(share_code)=?", (code,)
             ).fetchone()
         return self._row_to_gallery(row) if row else None
 

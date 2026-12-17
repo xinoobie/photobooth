@@ -76,6 +76,14 @@ class FilterCreate(BaseModel):
     order_index: int = 0
 
 
+class FilterUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=128)
+    description: Optional[str] = None
+    parameters: Optional[dict] = None
+    is_enabled: Optional[bool] = None
+    order_index: Optional[int] = None
+
+
 class LayoutCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
     description: Optional[str] = None
@@ -184,6 +192,23 @@ async def update_frame(
     return {"id": frame.id, "name": frame.name, "image_path": frame.image_path, "is_enabled": frame.is_enabled}
 
 
+@router.get("/filters/catalog", dependencies=[Depends(require_operator)])
+async def filter_engine_catalog():
+    """Return all built-in algorithmic filters available in the image engine."""
+    from image_processing_engine.filters import FILTER_REGISTRY, REQUIRED_MASTER_FILTERS
+
+    required = set(REQUIRED_MASTER_FILTERS)
+    return [
+        {
+            "name": name,
+            "key": name.lower().replace(" ", "_").replace("&", "and"),
+            "required_master": name in required,
+            "default_intensity": 1.0,
+        }
+        for name in FILTER_REGISTRY
+    ]
+
+
 @router.get("/filters", dependencies=[Depends(require_operator)])
 async def list_filters(
     limit: int = Query(100, ge=1, le=500),
@@ -195,17 +220,59 @@ async def list_filters(
             select(Filter).order_by(Filter.order_index, Filter.id).offset(offset).limit(limit)
         )
     ).scalars().all()
-    return [
-        {
-            "id": r.id,
-            "name": r.name,
-            "key": r.key,
-            "description": r.description,
-            "is_enabled": r.is_enabled,
-            "order_index": r.order_index,
-        }
-        for r in rows
-    ]
+    out = []
+    for r in rows:
+        try:
+            params = json.loads(r.parameters) if isinstance(r.parameters, str) and r.parameters else {}
+        except ValueError:
+            params = {}
+        out.append(
+            {
+                "id": r.id,
+                "name": r.name,
+                "key": r.key,
+                "description": r.description,
+                "parameters": params,
+                "is_enabled": r.is_enabled,
+                "order_index": r.order_index,
+            }
+        )
+    return out
+
+
+@router.put("/filters/{filter_id}")
+async def update_filter(
+    filter_id: int,
+    payload: FilterUpdate,
+    request: Request,
+    actor: dict = Depends(require_creative),
+    session: AsyncSession = Depends(_session),
+):
+    flt = (
+        await session.execute(select(Filter).where(Filter.id == filter_id))
+    ).scalars().first()
+    if flt is None:
+        raise HTTPException(status_code=404, detail="Filter not found")
+    changes = payload.model_dump(exclude_unset=True)
+    before = {k: getattr(flt, k, None) for k in changes}
+    for k, v in changes.items():
+        if k == "parameters" and isinstance(v, dict):
+            setattr(flt, k, json.dumps(v))
+        else:
+            setattr(flt, k, v)
+    await record_audit(
+        session,
+        action="creative.filter_updated",
+        user_id=actor["id"],
+        target_type="filter",
+        target_id=flt.id,
+        before=before,
+        after=changes,
+        request=request,
+    )
+    await session.commit()
+    await session.refresh(flt)
+    return {"id": flt.id, "name": flt.name, "key": flt.key, "is_enabled": flt.is_enabled}
 
 
 @router.post("/filters")
