@@ -28,10 +28,13 @@ from app_core.logging_config import get_logger
 from app_core.utils import ensure_dir
 from qr_engine import security
 from qr_engine.store import DeliveryStore
-from storage_engine.cloud import base_url
 
 config = Config.instance()
 logger = get_logger("xinoobie.qr_engine")
+
+
+def _delivery_base_url() -> str:
+    return Config.instance().delivery_base_url
 
 
 @dataclass
@@ -225,8 +228,15 @@ class QRManager:
         return fpath
 
     def generate_gallery_url(self, session_id: str) -> str:
-        """Real, locally-served gallery URL (falls back to a session path)."""
+        """Opaque, locally-served gallery URL (never exposes filesystem paths)."""
         galleries = self.get_galleries_by_session(session_id)
         if galleries:
-            return f"{base_url()}/api/gallery/{galleries[-1].gallery_id}"
-        return f"{base_url()}/api/gallery/session/{session_id}"
+            return f"{_delivery_base_url()}/api/gallery/{galleries[-1].gallery_id}"
+        return f"{_delivery_base_url()}/api/gallery/session/{session_id}"
+
+    def generate_signed_gallery_url(
+        self, gallery_id: str, *, ttl_seconds: int = 3600
+    ) -> str:
+        """Opaque signed access URL containing only gallery ID and HMAC token."""
+        token = security.issue_token(gallery_id, ttl_seconds=ttl_seconds)
+        return f"{_delivery_base_url()}/api/gallery/{gallery_id}/photos?token={token}"

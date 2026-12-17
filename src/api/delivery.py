@@ -10,11 +10,14 @@ runs them in a threadpool so they never block the async event loop.
 
 from __future__ import annotations
 
+import io
 import os
+from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse, Response
+from PIL import Image
 from pydantic import BaseModel
 
 from qr_engine import QRManager
@@ -22,7 +25,6 @@ from qr_engine.store import DeliveryStore
 from storage_engine.cloud import LocalCloudProvider, base_url, get_cloud_provider
 from storage_engine.upload_queue import UploadQueue
 from api.auth import require_admin, require_operator
-from fastapi import Depends
 
 router = APIRouter()
 
@@ -103,26 +105,57 @@ def gallery_photos(gallery_id: str, token: Optional[str] = Query(None)):
     g = _require_access(gallery_id, token)
     photos = []
     for i, path in enumerate(g.photo_paths):
-        url = f"{base_url()}/api/gallery/{gallery_id}/download/{i}"
-        if g.password_protected and token:
-            url += f"?token={token}"
+        base = f"{base_url()}/api/gallery/{gallery_id}/download/{i}"
+        token_q = f"&token={token}" if (g.password_protected and token) else ""
+        orig_url = f"{base}?variant=original{token_q}"
+        prev_url = f"{base}?variant=preview{token_q}"
+        legacy_url = (
+            f"{base}?token={token}" if (g.password_protected and token) else base
+        )
         photos.append({
             "index": i,
             "name": os.path.basename(path),
-            "download_url": url,
+            "download_url": legacy_url,
+            "original_url": orig_url,
+            "preview_url": prev_url,
         })
     return {"gallery_id": gallery_id, "photos": photos}
 
 
+def _render_preview_bytes(photo_path: str, max_dim: int = 640) -> bytes:
+    with Image.open(photo_path) as img:
+        preview = img.convert("RGB")
+        preview.thumbnail((max_dim, max_dim), Image.LANCZOS)
+        buf = io.BytesIO()
+        preview.save(buf, format="JPEG", quality=80)
+        return buf.getvalue()
+
+
 @router.get("/api/gallery/{gallery_id}/download/{index}")
-def download_photo(gallery_id: str, index: int, token: Optional[str] = Query(None)):
+def download_photo(
+    gallery_id: str,
+    index: int,
+    token: Optional[str] = Query(None),
+    variant: str = Query("original", pattern="^(original|preview)$"),
+):
     g = _require_access(gallery_id, token)
     if index < 0 or index >= len(g.photo_paths):
         raise HTTPException(status_code=404, detail="Photo not found")
     path = g.photo_paths[index]
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Photo file missing")
-    return FileResponse(path, filename=os.path.basename(path))
+    if variant == "preview":
+        data = _render_preview_bytes(path)
+        return Response(
+            content=data,
+            media_type="image/jpeg",
+            headers={"X-Delivery-Variant": "preview"},
+        )
+    return FileResponse(
+        path,
+        filename=os.path.basename(path),
+        headers={"X-Delivery-Variant": "original"},
+    )
 
 
 # ── public: locally-served "cloud" files ────────────────────────────────────
@@ -131,13 +164,14 @@ def download_photo(gallery_id: str, index: int, token: Optional[str] = Query(Non
 def serve_cloud_file(key: str):
     provider = LocalCloudProvider()
     path = provider.local_path_for(key)
-    # Prevent path traversal outside the cloud root.
+    # Prevent path traversal (including sibling-prefix bypasses) outside cloud root.
     root = provider.root.resolve()
-    if not str(path.resolve()).startswith(str(root)):
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root):
         raise HTTPException(status_code=403, detail="Forbidden")
-    if not path.exists():
+    if not resolved.exists():
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(str(path), filename=path.name)
+    return FileResponse(str(resolved), filename=resolved.name)
 
 
 # ── admin: galleries + upload queue ─────────────────────────────────────────

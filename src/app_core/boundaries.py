@@ -82,6 +82,7 @@ TRACKED_LEGACY_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset()
 FORBIDDEN_PACKAGE_EDGES: frozenset[tuple[str, str]] = frozenset(
     {
         ("app_core", "log_utils"),
+        ("qr_engine", "storage_engine"),
     }
 )
 

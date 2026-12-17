@@ -222,6 +222,12 @@ class Config:
         return self._data.get("delivery", {})
 
     @property
+    def delivery_base_url(self) -> str:
+        return str(
+            self.delivery_settings.get("base_url", "http://127.0.0.1:8000")
+        ).rstrip("/")
+
+    @property
     def update_settings(self) -> dict[str, Any]:
         return self._data.get("update", {})
 

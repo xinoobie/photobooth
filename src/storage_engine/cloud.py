@@ -30,7 +30,7 @@ def delivery_settings() -> dict:
 
 
 def base_url() -> str:
-    return str(delivery_settings().get("base_url", "http://127.0.0.1:8000")).rstrip("/")
+    return Config.instance().delivery_base_url
 
 
 class CloudProvider(ABC):
