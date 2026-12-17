@@ -339,6 +339,24 @@ class Database:
                 "disabled: %s", exc)
             raise
 
+        # ── Phase 4: package entitlement policy columns ─────────────────────
+        cols = await conn.exec_driver_sql("PRAGMA table_info(packages)")
+        pkg_names = {row[1] for row in cols.fetchall()}
+        pkg_policy_cols = [
+            ("duration_seconds", "INTEGER NOT NULL DEFAULT 900"),
+            ("print_quota", "INTEGER NOT NULL DEFAULT 0"),
+            ("allowed_filters", "TEXT NOT NULL DEFAULT '[\"soft_flash_beauty\"]'"),
+            ("allowed_frames", "TEXT NOT NULL DEFAULT '[]'"),
+            ("allowed_effects", "TEXT NOT NULL DEFAULT '[]'"),
+            ("gallery_entitled", "INTEGER NOT NULL DEFAULT 1"),
+        ]
+        for col, definition in pkg_policy_cols:
+            if col not in pkg_names:
+                await conn.exec_driver_sql(
+                    f"ALTER TABLE packages ADD COLUMN {col} {definition}"
+                )
+                logger.info("Added packages.%s column", col)
+
         # ── Phase 2: versioned migration ledger (schema_versions) ───────────
         await conn.exec_driver_sql(
             """CREATE TABLE IF NOT EXISTS schema_versions (
@@ -356,6 +374,7 @@ class Database:
             ("003_d3_validation_and_provider_identity", "D3.1/D3.2 validation columns, provider_id, accepted-only partial unique index"),
             ("004_phase2_entitlement_links_and_wal", "entitlements transaction_id/package_id links, SQLite WAL + FK pragmas"),
             ("005_phase3_rbac_and_must_change_password", "users.must_change_password column and 4-role RBAC support"),
+            ("006_phase4_package_policy_columns", "packages entitlement policy columns (duration, print_quota, filters/frames/effects, gallery)"),
         ]
         for version, desc in baseline_versions:
             await conn.exec_driver_sql(

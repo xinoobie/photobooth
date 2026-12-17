@@ -19,6 +19,7 @@ from uuid import uuid4
 from app_core.config import Config
 from app_core.logging_config import get_logger
 from app_core.utils import ensure_dir, generate_session_id
+from .entitlement import EntitlementError, EntitlementSnapshot
 import os
 
 config = Config.instance()
@@ -60,6 +61,8 @@ class PhotoSession:
     photos: list[SessionPhoto] = field(default_factory=list)
     retakes: int = 0
     max_retakes: int = 3
+    prints_used: int = 0
+    entitlement: Optional[EntitlementSnapshot] = None
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
     cancelled: bool = False
@@ -73,8 +76,45 @@ class PhotoSession:
     def is_active(self) -> bool:
         return self.state not in (SessionState.COMPLETED, SessionState.CANCELLED)
 
-    def add_photo(self, file_path: str, plate_number: str = "", order: int = 0):
-        """Add a photo to the session."""
+    def elapsed_seconds(self, now: Optional[datetime] = None) -> float:
+        if self.start_time is None:
+            return 0.0
+        ref = now or datetime.now(timezone.utc)
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+        start = self.start_time
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        return max(0.0, (ref - start).total_seconds())
+
+    def bind_entitlement(self, entitlement: EntitlementSnapshot) -> None:
+        """Bind an immutable entitlement snapshot once for this session."""
+        if (
+            self.entitlement is not None
+            and self.entitlement.entitlement_id != entitlement.entitlement_id
+        ):
+            raise EntitlementError(
+                "ENTITLEMENT_ALREADY_BOUND",
+                f"Session {self.session_id} already bound to "
+                f"{self.entitlement.entitlement_id}",
+            )
+        self.entitlement = entitlement
+        self.max_retakes = entitlement.retake_quota
+
+    def add_photo(
+        self,
+        file_path: str,
+        plate_number: str = "",
+        order: int = 0,
+        *,
+        elapsed_seconds: Optional[float] = None,
+    ):
+        """Add a photo to the session, enforcing bound entitlement quotas."""
+        if self.entitlement is not None:
+            elapsed = (
+                self.elapsed_seconds() if elapsed_seconds is None else elapsed_seconds
+            )
+            self.entitlement.assert_can_capture(len(self.photos), elapsed)
         photo = SessionPhoto(
             photo_id=str(uuid4()),
             file_path=file_path,
@@ -86,6 +126,48 @@ class PhotoSession:
         self.photos.append(photo)
         logger.info("Photo added to session %s: %s", self.session_id, file_path)
         return photo
+
+    def record_retake(self, *, elapsed_seconds: Optional[float] = None) -> int:
+        """Consume one retake slot, enforcing entitlement or max_retakes."""
+        if self.entitlement is not None:
+            elapsed = (
+                self.elapsed_seconds() if elapsed_seconds is None else elapsed_seconds
+            )
+            self.entitlement.assert_can_retake(self.retakes, elapsed)
+        elif self.retakes >= self.max_retakes:
+            raise EntitlementError(
+                "RETAKE_QUOTA_EXCEEDED",
+                f"Retake quota exhausted ({self.retakes}/{self.max_retakes})",
+            )
+        self.retakes += 1
+        return self.retakes
+
+    def record_print(self, quantity: int = 1) -> int:
+        """Consume print copies against the bound entitlement print quota."""
+        if self.entitlement is not None:
+            self.entitlement.assert_can_print(self.prints_used, quantity)
+        self.prints_used += quantity
+        return self.prints_used
+
+    def validate_creative_choice(
+        self,
+        *,
+        filter_key: Optional[str] = None,
+        frame_key: Optional[str] = None,
+        effect_key: Optional[str] = None,
+    ) -> None:
+        if self.entitlement is None:
+            return
+        if filter_key is not None:
+            self.entitlement.assert_filter_allowed(filter_key)
+        if frame_key is not None:
+            self.entitlement.assert_frame_allowed(frame_key)
+        if effect_key is not None:
+            self.entitlement.assert_effect_allowed(effect_key)
+
+    def validate_gallery_access(self, now: Optional[datetime] = None) -> None:
+        if self.entitlement is not None:
+            self.entitlement.assert_gallery_allowed(now=now)
 
 
 class SessionManager:

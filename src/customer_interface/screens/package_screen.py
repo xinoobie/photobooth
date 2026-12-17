@@ -7,15 +7,12 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
 
 from app_core.config import Config
 from app_core.logging_config import get_logger
-from database.models import Package, Base, User, Role  # noqa: F401
-from database.database import Database
 
 from ..theme import ACCENT, INK, MUTED, heading, text_style
 from ..widgets import OptionCard, OptionGroup, pill_label, icon_pixmap
 from .base_screen import BaseScreen
 
 config = Config.instance()
-db = Database(config.db_path)
 logger = get_logger("xinoobie.customer_interface.packages")
 
 

@@ -81,6 +81,12 @@ class PackageBase(BaseModel):
     photo_count: int = Field(..., ge=1)
     price: float = Field(..., ge=0)
     retake_limit: int = Field(default=3, ge=0)
+    duration_seconds: int = Field(default=900, ge=0)
+    print_quota: int = Field(default=0, ge=0)
+    allowed_filters: list[str] = Field(default_factory=lambda: ["soft_flash_beauty"])
+    allowed_frames: list[str] = Field(default_factory=list)
+    allowed_effects: list[str] = Field(default_factory=list)
+    gallery_entitled: bool = True
     is_enabled: bool = True
     category: Optional[str] = None
 
@@ -95,6 +101,12 @@ class PackageUpdate(BaseModel):
     photo_count: Optional[int] = Field(None, ge=1)
     price: Optional[float] = Field(None, ge=0)
     retake_limit: Optional[int] = Field(None, ge=0)
+    duration_seconds: Optional[int] = Field(None, ge=0)
+    print_quota: Optional[int] = Field(None, ge=0)
+    allowed_filters: Optional[list[str]] = None
+    allowed_frames: Optional[list[str]] = None
+    allowed_effects: Optional[list[str]] = None
+    gallery_entitled: Optional[bool] = None
     is_enabled: Optional[bool] = None
     category: Optional[str] = None
 
@@ -266,12 +278,30 @@ class EntitlementResponse(BaseModel):
     duration_seconds: int = 0
     print_quota: int = 0
     filters: list = []
-    frames: dict = {}
-    effects: dict = {}
+    frames: list = []
+    effects: list = []
     gallery_entitled: bool = False
     gallery_expires_at: Optional[str] = None
     revoked: bool = False
     created_at: str
+
+
+class EntitlementAuthorizeRequest(BaseModel):
+    action: str = Field(
+        ..., pattern="^(capture|retake|print|filter|frame|effect|gallery)$"
+    )
+    current_count: int = Field(default=0, ge=0)
+    quantity: int = Field(default=1, ge=1)
+    elapsed_seconds: float = Field(default=0.0, ge=0.0)
+    key: Optional[str] = None
+
+
+class EntitlementAuthorizeResponse(BaseModel):
+    allowed: bool
+    entitlement_id: str
+    action: str
+    code: Optional[str] = None
+    message: Optional[str] = None
 
 
 class PaymentEventResponse(BaseModel):

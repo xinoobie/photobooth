@@ -81,8 +81,6 @@ TRACKED_LEGACY_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset(
         # Phase 5: extract reconciliation audit sink out of api.* into payment_engine
         ("payment_engine/reconciliation_claim.py", "api"),
         ("payment_engine/reconciliation_service.py", "api"),
-        # Phase 4 / 11: move package loading out of Qt screen into service/API client
-        ("customer_interface/screens/package_screen.py", "database"),
     }
 )
 

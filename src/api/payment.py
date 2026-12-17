@@ -43,6 +43,7 @@ from app_core.config import Config
 from app_core.logging_config import get_logger
 from database.database import get_db
 from database.models import Session as DBSession, Transaction as DBTransaction
+from photo_session_engine.entitlement import build_entitlement_snapshot
 from payment_engine import PaymentEngine, VoucherManager, PaymentError
 from payment_engine.client import OrderResult
 from payment_engine.providers import PaymentEvent, SimulationProvider, list_providers
@@ -207,58 +208,64 @@ async def _grant_entitlement(txn: DBTransaction, session_row: DBSession,
                              session: AsyncSession, commit: bool = True) -> str:
     """Grant the entitlement for a settled payment (server-side, idempotent).
 
-    The insertion is an ``INSERT OR IGNORE`` against the UNIQUE(session_id)
-    constraint, so a duplicated webhook or a double verification can never
-    create two entitlements. The entitlement snapshot is frozen at grant
-    time: it always reflects the package that was bought, not any later
-    admin change to the package.
+    If an entitlement already exists for ``session_row.session_id``, the
+    existing immutable entitlement ID is returned untouched. Otherwise an
+    ``INSERT OR IGNORE`` against ``UNIQUE(session_id)`` guarantees that
+    concurrent webhooks or repeated verifications create at most one
+    entitlement snapshot frozen at grant time.
     """
+    existing = await session.execute(
+        text("SELECT entitlement_id FROM entitlements WHERE session_id = :sid"),
+        {"sid": session_row.session_id},
+    )
+    existing_row = existing.first()
+    if existing_row is not None:
+        session_row.status = "ready"
+        if commit:
+            await session.commit()
+        return str(existing_row[0])
+
     package = txn.package
     entitlement_id = f"ENT-{txn.method_reference or 'unknown'}"
-    package_snapshot = {
-        "id": txn.package_id,
-        "name": package.name if package else "?",
-        "price": txn.amount,
-    }
-    payload = {
-        "entitlement_id": entitlement_id,
-        "session_id": session_row.session_id,
-        "package_snapshot": package_snapshot,
-        "capture_quota": int(getattr(package, "photo_count", 3) or 3),
-        "retake_quota": int(getattr(package, "retake_limit", 2) or 2),
-        "duration_seconds": 900,
-        "print_quota": 0,
-        "filters": ["soft_flash_beauty"],
-        "frames": [],
-        "effects": [],
-        "gallery_entitled": True,
-        "gallery_expires_at": None,
-        "revoked": 0,
-        "created_at": _utcnow(),
-    }
+    snapshot = build_entitlement_snapshot(
+        entitlement_id=entitlement_id,
+        session_id=session_row.session_id,
+        transaction_id=txn.id,
+        package=package,
+        package_id=txn.package_id,
+        amount_paid=txn.amount,
+        created_at=_utcnow(),
+    )
     await session.execute(
         text("INSERT OR IGNORE INTO entitlements "
-             "(entitlement_id, session_id, package_snapshot, capture_quota, "
-             "retake_quota, duration_seconds, print_quota, filters, frames, "
-             "effects, gallery_entitled, gallery_expires_at, revoked, created_at) "
-             "VALUES (:eid, :sid, :ps, :cq, :rq, :ds, :pq, :f, :fr, :e, "
-             ":ge, :gex, :r, :ca)"),
+             "(entitlement_id, session_id, transaction_id, package_id, "
+             "package_snapshot, capture_quota, retake_quota, duration_seconds, "
+             "print_quota, filters, frames, effects, gallery_entitled, "
+             "gallery_expires_at, revoked, created_at) "
+             "VALUES (:eid, :sid, :tid, :pid, :ps, :cq, :rq, :ds, :pq, :f, "
+             ":fr, :e, :ge, :gex, :r, :ca)"),
         {
-            "eid": entitlement_id,
-            "sid": session_row.session_id,
-            "ps": json.dumps(payload["package_snapshot"]),
-            "cq": payload["capture_quota"],
-            "rq": payload["retake_quota"],
-            "ds": payload["duration_seconds"],
-            "pq": 0,
-            "f": json.dumps(payload["filters"]),
-            "fr": json.dumps(payload["frames"]),
-            "e": json.dumps(payload["effects"]),
-            "ge": 1,
-            "gex": payload["gallery_expires_at"],
-            "r": 0,
-            "ca": payload["created_at"],
+            "eid": snapshot.entitlement_id,
+            "sid": snapshot.session_id,
+            "tid": snapshot.transaction_id,
+            "pid": snapshot.package_id,
+            "ps": json.dumps(dict(snapshot.package_snapshot)),
+            "cq": snapshot.capture_quota,
+            "rq": snapshot.retake_quota,
+            "ds": snapshot.duration_seconds,
+            "pq": snapshot.print_quota,
+            "f": json.dumps(list(snapshot.allowed_filters)),
+            "fr": json.dumps(list(snapshot.allowed_frames)),
+            "e": json.dumps(list(snapshot.allowed_effects)),
+            "ge": 1 if snapshot.gallery_entitled else 0,
+            "gex": snapshot.gallery_expires_at,
+            "r": 1 if snapshot.revoked else 0,
+            "ca": snapshot.created_at,
         })
+    session_row.capture_quota = snapshot.capture_quota
+    session_row.retake_quota = snapshot.retake_quota
+    session_row.duration_seconds = snapshot.duration_seconds
+    session_row.print_quota = snapshot.print_quota
     session_row.status = "ready"
     if commit:
         await session.commit()
@@ -779,7 +786,8 @@ async def payment_entitlement(session_id: int,
                               session: AsyncSession = Depends(_session)):
     """Server-side read of the entitlement granted for a session."""
     result = await session.execute(
-        text("""SELECT e.entitlement_id, e.package_snapshot, e.capture_quota,
+        text("""SELECT e.entitlement_id, e.session_id, e.transaction_id,
+                    e.package_id, e.package_snapshot, e.capture_quota,
                     e.retake_quota, e.duration_seconds, e.print_quota,
                     e.filters, e.frames, e.effects, e.gallery_entitled,
                     e.gallery_expires_at, e.revoked, e.created_at
@@ -790,10 +798,14 @@ async def payment_entitlement(session_id: int,
     row = result.first()
     if row is None:
         raise HTTPException(404, "No entitlement found for this session")
-    (entitlement_id, snapshot, cq, rq, ds, pq, filters, frames, effects,
-     gallery_entitled, gallery_expires_at, revoked, created_at) = row
+    (entitlement_id, sid_str, transaction_id, package_id, snapshot, cq, rq, ds,
+     pq, filters, frames, effects, gallery_entitled, gallery_expires_at,
+     revoked, created_at) = row
     return {
         "entitlement_id": entitlement_id,
+        "session_id": sid_str,
+        "transaction_id": transaction_id,
+        "package_id": package_id,
         "package_snapshot": json.loads(snapshot),
         "capture_quota": cq,
         "retake_quota": rq,

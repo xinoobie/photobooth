@@ -1,6 +1,22 @@
-"""Photo Session Engine - manage a photo shooting session."""
+"""Photo Session Engine — session lifecycle and immutable entitlement policy."""
 
-from .session import SessionState, SessionPhoto, PhotoSession
-from .session_manager import SessionManager
+from .entitlement import (
+    DEFAULT_DURATION_SECONDS,
+    DEFAULT_FILTERS,
+    EntitlementError,
+    EntitlementSnapshot,
+    build_entitlement_snapshot,
+)
+from .session import PhotoSession, SessionManager, SessionPhoto, SessionState
 
-__all__ = [    "SessionState",    "SessionPhoto",    "PhotoSession",    "SessionManager",]
+__all__ = [
+    "DEFAULT_DURATION_SECONDS",
+    "DEFAULT_FILTERS",
+    "EntitlementError",
+    "EntitlementSnapshot",
+    "PhotoSession",
+    "SessionManager",
+    "SessionPhoto",
+    "SessionState",
+    "build_entitlement_snapshot",
+]

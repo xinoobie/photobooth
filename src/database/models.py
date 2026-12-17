@@ -199,6 +199,24 @@ class Package(Base):
     retake_limit: Mapped[int] = mapped_column(
         Integer, nullable=False, default=3
     )
+    duration_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=900
+    )
+    print_quota: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    allowed_filters: Mapped[str] = mapped_column(
+        Text, nullable=False, default='["soft_flash_beauty"]'
+    )
+    allowed_frames: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]"
+    )
+    allowed_effects: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]"
+    )
+    gallery_entitled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True
+    )
     is_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True
     )

@@ -9,6 +9,7 @@ every caller (dashboard, kiosk reporter, future mobile app) can reach.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -29,12 +30,14 @@ from database.database import get_db
 from database.models import (
     Camera,
     DigitalGallery,
+    Entitlement,
     Package,
     Printer,
     Session,
     Transaction,
     Voucher,
 )
+from photo_session_engine.entitlement import EntitlementError, EntitlementSnapshot
 from api import schemas
 
 config = Config.instance()
@@ -317,6 +320,12 @@ async def create_package(
         photo_count=payload.photo_count,
         price=payload.price,
         retake_limit=payload.retake_limit,
+        duration_seconds=payload.duration_seconds,
+        print_quota=payload.print_quota,
+        allowed_filters=json.dumps(payload.allowed_filters),
+        allowed_frames=json.dumps(payload.allowed_frames),
+        allowed_effects=json.dumps(payload.allowed_effects),
+        gallery_entitled=payload.gallery_entitled,
         is_enabled=payload.is_enabled,
         category=payload.category,
     )
@@ -354,7 +363,12 @@ async def update_package(
     changes = payload.model_dump(exclude_unset=True)
     before = {k: getattr(package, k, None) for k in changes}
     for key, value in changes.items():
-        setattr(package, key, value)
+        if key in ("allowed_filters", "allowed_frames", "allowed_effects") and isinstance(
+            value, list
+        ):
+            setattr(package, key, json.dumps(value))
+        else:
+            setattr(package, key, value)
     await record_audit(
         session,
         action="package.updated",
@@ -396,6 +410,114 @@ async def delete_package(
     )
     await session.commit()
     return {"ok": True}
+
+
+# ── entitlements (read-only + server-side policy enforcement) ──────────────
+
+async def _load_entitlement_snapshot(
+    session_ref: str, session: AsyncSession
+) -> EntitlementSnapshot:
+    """Resolve an immutable entitlement by string session_id or numeric id."""
+    row = (
+        await session.execute(
+            select(Entitlement).where(Entitlement.session_id == session_ref)
+        )
+    ).scalars().first()
+    if row is None and session_ref.isdigit():
+        sess_row = (
+            await session.execute(
+                select(Session).where(Session.id == int(session_ref))
+            )
+        ).scalars().first()
+        if sess_row is not None:
+            row = (
+                await session.execute(
+                    select(Entitlement).where(
+                        Entitlement.session_id == sess_row.session_id
+                    )
+                )
+            ).scalars().first()
+    if row is None:
+        raise HTTPException(
+            status_code=404, detail=f"No entitlement found for session '{session_ref}'"
+        )
+    return EntitlementSnapshot.from_dict(
+        {
+            "entitlement_id": row.entitlement_id,
+            "session_id": row.session_id,
+            "transaction_id": row.transaction_id,
+            "package_id": row.package_id,
+            "package_snapshot": row.package_snapshot,
+            "capture_quota": row.capture_quota,
+            "retake_quota": row.retake_quota,
+            "duration_seconds": row.duration_seconds,
+            "print_quota": row.print_quota,
+            "filters": row.filters,
+            "frames": row.frames,
+            "effects": row.effects,
+            "gallery_entitled": bool(row.gallery_entitled),
+            "gallery_expires_at": row.gallery_expires_at,
+            "revoked": bool(row.revoked),
+            "created_at": row.created_at,
+        }
+    )
+
+
+@app.get(
+    "/api/entitlements/{session_id}",
+    response_model=schemas.EntitlementResponse,
+    dependencies=[Depends(require_operator)],
+)
+async def get_entitlement(
+    session_id: str, session: AsyncSession = Depends(_session)
+):
+    """Read-only lookup of a session's immutable entitlement snapshot."""
+    snapshot = await _load_entitlement_snapshot(session_id, session)
+    return snapshot.to_dict()
+
+
+@app.post(
+    "/api/entitlements/{session_id}/authorize",
+    response_model=schemas.EntitlementAuthorizeResponse,
+    dependencies=[Depends(require_operator)],
+)
+async def authorize_entitlement_action(
+    session_id: str,
+    payload: schemas.EntitlementAuthorizeRequest,
+    session: AsyncSession = Depends(_session),
+):
+    """Evaluate a capture/retake/print/creative/gallery action against the immutable entitlement."""
+    snapshot = await _load_entitlement_snapshot(session_id, session)
+    try:
+        if payload.action == "capture":
+            snapshot.assert_can_capture(
+                payload.current_count, elapsed_seconds=payload.elapsed_seconds
+            )
+        elif payload.action == "retake":
+            snapshot.assert_can_retake(
+                payload.current_count, elapsed_seconds=payload.elapsed_seconds
+            )
+        elif payload.action == "print":
+            snapshot.assert_can_print(payload.current_count, quantity=payload.quantity)
+        elif payload.action == "filter":
+            snapshot.assert_filter_allowed(payload.key or "")
+        elif payload.action == "frame":
+            snapshot.assert_frame_allowed(payload.key or "")
+        elif payload.action == "effect":
+            snapshot.assert_effect_allowed(payload.key or "")
+        elif payload.action == "gallery":
+            snapshot.assert_gallery_allowed()
+    except EntitlementError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+    return schemas.EntitlementAuthorizeResponse(
+        allowed=True,
+        entitlement_id=snapshot.entitlement_id,
+        action=payload.action,
+    )
 
 
 # ── transactions ────────────────────────────────────────────────────────────
