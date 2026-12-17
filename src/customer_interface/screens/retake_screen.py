@@ -38,7 +38,16 @@ class RetakeScreen(BaseScreen):
                     item.widget().deleteLater()
         mw = self.main_window()
         pkg = getattr(mw, "package", None) or {}
-        self._retakes_left = int(pkg.get("retake_limit", 3))
+        limit = int(pkg.get("retake_limit", 3))
+        if mw is not None:
+            session_id = getattr(mw, "session_id", None)
+            if getattr(mw, "_retake_session_id", None) != session_id:
+                mw._retake_session_id = session_id
+                mw._retakes_used = 0
+            used = int(getattr(mw, "_retakes_used", 0))
+            self._retakes_left = max(0, limit - used)
+        else:
+            self._retakes_left = limit
         imgs = self.photos(int(pkg.get("photo_count", 2)))
         self._title_holder.addWidget(title_block("Ulangi Foto?", f"Sisa retake: {self._retakes_left}x"))
         self._row.addStretch(1)
@@ -60,6 +69,9 @@ class RetakeScreen(BaseScreen):
         if self._retakes_left <= 0:
             return
         self._retakes_left -= 1
+        mw = self.main_window()
+        if mw is not None:
+            mw._retakes_used = int(getattr(mw, "_retakes_used", 0)) + 1
         self.logger.info("Retake photo %d (%d left)", idx + 1, self._retakes_left)
         self.go("capture")
 
