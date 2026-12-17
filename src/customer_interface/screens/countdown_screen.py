@@ -53,16 +53,26 @@ class CountdownScreen(BaseScreen):
         body = QHBoxLayout()
         body.setSpacing(36)
 
-        # Left: live camera preview so customer can pose for every shot
+        # Left column: compact captured-shot thumbnail strip at top + live camera preview below
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        self._thumb_strip = QHBoxLayout()
+        self._thumb_strip.setSpacing(12)
+        self._thumb_strip.setContentsMargins(0, 0, 0, 0)
+        self._thumb_labels: list[QLabel] = []
+        left.addLayout(self._thumb_strip)
+
         self._preview_label = QLabel("Siap berpose...")
         self._preview_label.setAlignment(Qt.AlignCenter)
         self._preview_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self._preview_label.setMinimumSize(420, 300)
+        self._preview_label.setMinimumSize(420, 280)
         self._preview_label.setStyleSheet(
-            "background:rgba(255,255,255,0.07);border:2px solid rgba(255,255,255,0.22);"
-            "border-radius:28px;font-size:22px;color:#CFC8F5;"
+            "background:rgba(255,255,255,0.05);border:1.5px solid rgba(255,255,255,0.18);"
+            "border-radius:24px;font-size:22px;color:#CFC8F5;"
         )
-        body.addWidget(self._preview_label, 6)
+        left.addWidget(self._preview_label, 1)
+        body.addLayout(left, 6)
 
         # Right: shot counter + big countdown ring + status message
         right = QVBoxLayout()
@@ -119,8 +129,66 @@ class CountdownScreen(BaseScreen):
         self._current_shot = 1
         self._shots_taken = []
         self._last_frame_id = -1
+        self._rebuild_thumb_strip()
         self._start_shot_countdown()
         self._preview_timer.start(self.PREVIEW_INTERVAL_MS)
+
+    def _rebuild_thumb_strip(self):
+        """Render small compact thumbnail slots at the top for each take."""
+        while self._thumb_strip.count():
+            item = self._thumb_strip.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self._thumb_labels = []
+
+        mw = self.main_window()
+        existing = list(getattr(mw, "captured_photos", None) or []) if mw is not None else []
+        slot_count = max(self._total_shots, len(existing)) if self._retake_index is not None else self._total_shots
+        slot_count = max(1, slot_count)
+
+        for idx in range(slot_count):
+            lbl = QLabel(str(idx + 1))
+            lbl.setFixedSize(104, 74)
+            lbl.setAlignment(Qt.AlignCenter)
+            self._thumb_strip.addWidget(lbl)
+            self._thumb_labels.append(lbl)
+        self._thumb_strip.addStretch(1)
+        self._refresh_thumb_strip()
+
+    def _refresh_thumb_strip(self):
+        """Populate taken shots as small thumbnails and highlight the active slot."""
+        mw = self.main_window()
+        captured = list(getattr(mw, "captured_photos", None) or []) if mw is not None else []
+        active_idx = (
+            self._retake_index
+            if self._retake_index is not None
+            else (self._current_shot - 1)
+        )
+        for idx, lbl in enumerate(self._thumb_labels):
+            has_img = idx < len(captured) and bool(captured[idx])
+            if has_img:
+                img = QImage(str(captured[idx]))
+                if not img.isNull():
+                    lbl.setPixmap(art.rounded_pixmap(img, 100, 70, 10))
+                    lbl.setText("")
+                    border = "#A78BFA" if idx == active_idx else "#22C55E"
+                    lbl.setStyleSheet(
+                        f"background:rgba(15,23,42,0.7);border:2px solid {border};"
+                        "border-radius:12px;padding:1px;"
+                    )
+                    continue
+            lbl.clear()
+            lbl.setText(f"#{idx + 1}")
+            if idx == active_idx:
+                lbl.setStyleSheet(
+                    "background:rgba(124,108,242,0.28);border:2px solid #A78BFA;"
+                    "border-radius:12px;color:#FFFFFF;font-size:16px;font-weight:700;"
+                )
+            else:
+                lbl.setStyleSheet(
+                    "background:rgba(255,255,255,0.06);border:1.5px dashed rgba(255,255,255,0.25);"
+                    "border-radius:12px;color:#94A3B8;font-size:15px;font-weight:600;"
+                )
 
     def hideEvent(self, event):
         self._countdown_timer.stop()
@@ -136,6 +204,7 @@ class CountdownScreen(BaseScreen):
         else:
             self._shot_badge.setText(f"Foto {self._current_shot} dari {self._total_shots}")
         self.ready_label.setText("Siap Berpose!")
+        self._refresh_thumb_strip()
         self._countdown_timer.start(1000)
 
     def _begin_next_shot(self):
@@ -234,6 +303,7 @@ class CountdownScreen(BaseScreen):
             self._total_shots,
         )
         self._capture_single_shot()
+        self._refresh_thumb_strip()
 
         if self._current_shot < self._total_shots:
             self.ready_label.setText(f"Foto {self._current_shot} tersimpan! Ganti pose...")
