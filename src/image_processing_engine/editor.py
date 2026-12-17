@@ -41,21 +41,32 @@ class PhotoEditor:
             logger.warning("Filter %r unknown", name)
             return img
         if intensity is not None:
+            raw_int = float(intensity)
+            # Support both 0.0-1.0 and 0-100 scales gracefully.
+            norm = raw_int / 100.0 if raw_int > 1.0 else raw_int
+            norm = max(0.0, min(1.0, norm))
             try:
                 if "intensity" in inspect.signature(fn).parameters:
-                    return fn(img, intensity=float(intensity))
+                    return fn(img.copy(), intensity=raw_int)
             except (ValueError, TypeError):
                 pass
-        return fn(img)
+            if norm <= 0.0:
+                return img.copy()
+            filtered = fn(img.copy()).convert("RGB")
+            if norm >= 1.0:
+                return filtered
+            return Image.blend(img.convert("RGB"), filtered, norm)
+        return fn(img.copy())
 
     @staticmethod
     def apply_edits(img: Image.Image, *, brightness=1.0, contrast=1.0, saturation=1.0, color_temp=0) -> Image.Image:
-        img = ImageEnhance.Brightness(img).enhance(brightness)
-        img = ImageEnhance.Contrast(img).enhance(contrast)
-        img = ImageEnhance.Color(img).enhance(saturation)
+        out = img.copy()
+        out = ImageEnhance.Brightness(out).enhance(brightness)
+        out = ImageEnhance.Contrast(out).enhance(contrast)
+        out = ImageEnhance.Color(out).enhance(saturation)
         if color_temp != 0:
-            img = _apply_color_temp(img, color_temp)
-        return img
+            out = PhotoEditor._apply_color_temp(out, color_temp)
+        return out
 
     @staticmethod
     def _apply_color_temp(img: Image.Image, temp: int) -> Image.Image:

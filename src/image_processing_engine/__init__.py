@@ -27,6 +27,13 @@ from .overlays import (
     apply_logo,
     apply_overlays,
 )
+from .pipeline import (
+    CPUImageBackend,
+    EditSpec,
+    ImageBackend,
+    ImageProcessingPipeline,
+    OptionalGPUBackend,
+)
 
 __all__ = [
     "identity", "warm", "black_white", "film", "cool", "soft",
@@ -41,4 +48,9 @@ __all__ = [
     "apply_text",
     "apply_logo",
     "apply_overlays",
+    "CPUImageBackend",
+    "EditSpec",
+    "ImageBackend",
+    "ImageProcessingPipeline",
+    "OptionalGPUBackend",
 ]

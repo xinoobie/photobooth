@@ -142,6 +142,10 @@ from api.audit import record_audit, router as audit_router  # noqa: E402
 
 app.include_router(audit_router)
 
+from api.creative import router as creative_router  # noqa: E402
+
+app.include_router(creative_router)
+
 
 @asynccontextmanager
 async def lifespan(app_: FastAPI):
