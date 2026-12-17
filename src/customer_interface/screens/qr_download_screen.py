@@ -105,7 +105,8 @@ class QRCodeDownloadScreen(BaseScreen):
             from qr_engine import security as qr_security
 
             token = qr_security.issue_token(gallery.gallery_id)
-            gallery_url = f"{config.delivery_base_url}/g/{gallery.gallery_id}?token={token}"
+            qr_base = config.qr_delivery_base_url
+            gallery_url = f"{qr_base}/g/{gallery.gallery_id}?token={token}"
 
             # 3) Queue the finished card for cloud delivery (offline-safe).
             try:
@@ -125,7 +126,10 @@ class QRCodeDownloadScreen(BaseScreen):
             self._qr.set_data(self._gallery_url)
             self._strip.set_pixmap(self.result_pixmap(420))
             code_part = f"Kode: {gallery.share_code}  ·  " if gallery.share_code else ""
-            self._note.setText(f"{code_part}Link berlaku selama {self.EXPIRES_DAYS} hari")
+            self._note.setText(
+                f"{code_part}Berlaku {self.EXPIRES_DAYS} hari\n"
+                f"Pastikan HP terhubung Wi-Fi yang sama ({qr_base})"
+            )
         except Exception as exc:
             # Never crash/exit the kiosk after printing finishes.
             self.logger.exception("QR gallery setup failed for session %s: %s", session_id, exc)

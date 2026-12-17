@@ -36,12 +36,56 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _start_embedded_api_server(host: str = "0.0.0.0", port: int = 8000) -> None:
+    """Start the local FastAPI gallery & admin server in a daemon thread if port is free."""
+    import socket
+    import threading
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.3)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                logger.info("Local API server already listening on port %d", port)
+                return
+    except OSError:
+        pass
+
+    def _serve():
+        try:
+            import uvicorn
+            from api.main import app as fastapi_app
+
+            uv_cfg = uvicorn.Config(
+                fastapi_app,
+                host=host,
+                port=port,
+                log_level="warning",
+                access_log=False,
+            )
+            server = uvicorn.Server(uv_cfg)
+            server.install_signal_handlers = lambda: None  # safe in worker thread
+            server.run()
+        except Exception as exc:
+            logger.warning("Embedded API server could not start: %s", exc)
+
+    threading.Thread(target=_serve, name="xinoobie-api-server", daemon=True).start()
+    logger.info(
+        "Embedded API & QR gallery server started on http://%s:%d (LAN: %s)",
+        host,
+        port,
+        config.qr_delivery_base_url,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Application entry point."""
     cli = _parse_args(argv)
     if cli.version:
         print(f"{config.app_name} {config.app_version}")
         return 0
+
+    if not cli.smoke_test:
+        _start_embedded_api_server()
 
     # Auto-update: check/stage a newer build if a manifest URL is configured.
     # Inert (instant) when no URL is set; never blocks or raises offline.

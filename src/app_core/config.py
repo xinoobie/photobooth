@@ -234,9 +234,42 @@ class Config:
 
     @property
     def delivery_base_url(self) -> str:
+        env_url = (os.environ.get("DELIVERY_BASE_URL") or "").strip()
+        if env_url:
+            return env_url.rstrip("/")
         return str(
             self.delivery_settings.get("base_url", "http://127.0.0.1:8000")
         ).rstrip("/")
+
+    @staticmethod
+    def detect_lan_ip() -> str:
+        """Best-effort detection of the host's Wi-Fi/LAN IPv4 address for phone QR access."""
+        import socket
+
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.connect(("8.8.8.8", 80))
+                ip = sock.getsockname()[0]
+                if ip and not ip.startswith("127."):
+                    return ip
+            finally:
+                sock.close()
+        except OSError:
+            pass
+        return "127.0.0.1"
+
+    @property
+    def qr_delivery_base_url(self) -> str:
+        """Phone-reachable gallery URL: honors explicit non-local URL, else substitutes LAN IP."""
+        base = self.delivery_base_url
+        if "://127.0.0.1" in base or "://localhost" in base:
+            lan_ip = self.detect_lan_ip()
+            if lan_ip != "127.0.0.1":
+                base = base.replace("://127.0.0.1", f"://{lan_ip}").replace(
+                    "://localhost", f"://{lan_ip}"
+                )
+        return base.rstrip("/")
 
     @property
     def update_settings(self) -> dict[str, Any]:

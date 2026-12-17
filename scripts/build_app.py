@@ -31,7 +31,10 @@ DEFAULT_PYTHON = VENV_SCRIPT
 HIDDEN_IMPORTS = [
     "PIL", "cv2", "numpy", "qrcode",
     "sqlalchemy", "aiosqlite", "pydantic",
-    "fastapi", "uvicorn", "log_utils",
+    "fastapi", "uvicorn", "uvicorn.logging", "uvicorn.loops", "uvicorn.loops.auto",
+    "uvicorn.protocols", "uvicorn.protocols.http", "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.websockets", "uvicorn.protocols.websockets.auto",
+    "uvicorn.lifespan", "uvicorn.lifespan.on", "log_utils",
     "app_core", "customer_interface", "camera_engine",
     "image_processing_engine", "printing_engine", "payment_engine",
     "qr_engine", "storage_engine", "frame_engine", "layout_engine",
