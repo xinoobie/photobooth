@@ -151,6 +151,12 @@ class Database:
                 "ALTER TABLE users RENAME COLUMN pin TO pin_hash"
             )
             logger.info("Migrated users.pin -> users.pin_hash")
+        if "must_change_password" not in names:
+            await conn.exec_driver_sql(
+                "ALTER TABLE users ADD COLUMN must_change_password "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
+            logger.info("Added users.must_change_password column")
 
         # ── P1 migrations: payment + entitlement tables & session quotas ──
         # payment_events: idempotency + audit trail for every gateway event.
@@ -349,6 +355,7 @@ class Database:
             ("002_payment_events_and_entitlements", "payment_events, entitlements, session quotas, transaction paid_at/currency"),
             ("003_d3_validation_and_provider_identity", "D3.1/D3.2 validation columns, provider_id, accepted-only partial unique index"),
             ("004_phase2_entitlement_links_and_wal", "entitlements transaction_id/package_id links, SQLite WAL + FK pragmas"),
+            ("005_phase3_rbac_and_must_change_password", "users.must_change_password column and 4-role RBAC support"),
         ]
         for version, desc in baseline_versions:
             await conn.exec_driver_sql(

@@ -53,6 +53,9 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True
     )
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
 
     role: Mapped["Role"] = relationship(
         "Role", back_populates="users", lazy="selectin"

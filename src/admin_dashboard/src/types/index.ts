@@ -167,6 +167,27 @@ export interface AuthUser {
   role: string;
   is_active?: boolean;
   can_manage?: boolean;
+  must_change_password?: boolean;
+}
+
+export interface RoleInfo {
+  id: number;
+  name: string;
+  description: string | null;
+  can_manage: boolean;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  user_id: number | null;
+  username: string | null;
+  action: string;
+  target_type: string | null;
+  target_id: number | null;
+  details: Record<string, unknown>;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string | null;
 }
 
 export interface LoginResponse {

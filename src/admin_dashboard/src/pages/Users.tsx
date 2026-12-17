@@ -1,12 +1,20 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type AuthUser } from "../api/client";
 
+const ROLE_OPTIONS = [
+  { value: "owner", label: "Owner" },
+  { value: "admin", label: "Administrator" },
+  { value: "creative_operator", label: "Creative Operator" },
+  { value: "staff", label: "Staff" },
+  { value: "operator", label: "Operator (Legacy)" },
+];
+
 export default function Users() {
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
   const [msg, setMsg] = useState("");
-  const [form, setForm] = useState({ username: "", password: "", full_name: "", role: "operator", pin: "" });
+  const [form, setForm] = useState({ username: "", password: "", full_name: "", role: "staff", pin: "" });
 
   const load = async () => {
     setLoading(true);
@@ -25,7 +33,7 @@ export default function Users() {
         pin: form.pin || undefined,
       });
       setOpen(false);
-      setForm({ username: "", password: "", full_name: "", role: "operator", pin: "" });
+      setForm({ username: "", password: "", full_name: "", role: "staff", pin: "" });
       setMsg("Pengguna dibuat");
       load();
     } catch (err: any) {
@@ -37,9 +45,14 @@ export default function Users() {
     await api.updateUser(u.id, { is_active: !u.is_active });
     load();
   };
-  const toggleRole = async (u: AuthUser) => {
-    await api.updateUser(u.id, { role: u.role === "admin" ? "operator" : "admin" });
-    load();
+  const changeRole = async (u: AuthUser, nextRole: string) => {
+    try {
+      await api.updateUser(u.id, { role: nextRole });
+      setMsg(`Role ${u.username} diubah menjadi ${nextRole}`);
+      load();
+    } catch (err: any) {
+      setMsg(err.response?.data?.detail || "Gagal mengubah role");
+    }
   };
 
   return (
@@ -48,7 +61,7 @@ export default function Users() {
         <div>
           <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>Pengguna & Role</h2>
           <p style={{ margin: 0, fontSize: 13, color: "var(--muted-foreground)" }}>
-            Admin (akses penuh) dan Operator (baca/jalankan).
+            RBAC: Owner, Administrator, Creative Operator, dan Staff.
           </p>
         </div>
         <button onClick={() => setOpen(true)} style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: "var(--accent)", color: "white", fontWeight: 600, cursor: "pointer", fontSize: 13 }}>
@@ -77,17 +90,23 @@ export default function Users() {
                 <td style={{ padding: 10, fontWeight: 600 }}>{u.username}</td>
                 <td style={{ padding: 10 }}>{u.full_name}</td>
                 <td style={{ padding: 10 }}>
-                  <span style={{ color: u.role === "admin" ? "var(--accent)" : "var(--muted-foreground)", fontWeight: 500 }}>{u.role}</span>
+                  <span style={{ color: u.role === "owner" || u.role === "admin" ? "var(--accent)" : "var(--muted-foreground)", fontWeight: 500 }}>{u.role}</span>
                 </td>
                 <td style={{ padding: 10 }}>
                   <span style={{ color: u.is_active ? "var(--green)" : "var(--red)", fontWeight: 500 }}>
                     {u.is_active ? "Aktif" : "Non-aktif"}
                   </span>
                 </td>
-                <td style={{ padding: 10, display: "flex", gap: 6 }}>
-                  <button onClick={() => toggleRole(u)} style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", fontSize: 12 }}>
-                    Jadikan {u.role === "admin" ? "operator" : "admin"}
-                  </button>
+                <td style={{ padding: 10, display: "flex", gap: 6, alignItems: "center" }}>
+                  <select
+                    value={u.role}
+                    onChange={(e) => changeRole(u, e.target.value)}
+                    style={{ padding: "4px 8px", borderRadius: 6, border: "1px solid var(--border)", background: "var(--card)", fontSize: 12 }}
+                  >
+                    {ROLE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
                   <button onClick={() => toggleActive(u)} style={{ padding: "4px 10px", borderRadius: 6, border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", fontSize: 12 }}>
                     {u.is_active ? "Non-aktifkan" : "Aktifkan"}
                   </button>
@@ -107,8 +126,9 @@ export default function Users() {
             <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="Password" style={{ width: "100%", padding: 8 }} />
             <input value={form.pin} onChange={(e) => setForm({ ...form, pin: e.target.value })} placeholder="PIN (opsional)" style={{ width: "100%", padding: 8 }} />
             <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} style={{ width: "100%", padding: 8 }}>
-              <option value="operator">Operator</option>
-              <option value="admin">Admin</option>
+              {ROLE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
             </select>
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button type="button" onClick={() => setOpen(false)} style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer" }}>Batal</button>

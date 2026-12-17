@@ -1,4 +1,5 @@
 import { Link, Outlet, useLocation } from "react-router-dom";
+import api from "../api/client";
 import "./layout.css";
 
 const navItems = [
@@ -13,20 +14,30 @@ const navItems = [
   { path: "/vouchers", label: "Vouchers" },
   { path: "/delivery", label: "Delivery" },
   { path: "/users", label: "Users" },
+  { path: "/audit", label: "Audit Logs" },
   { path: "/settings", label: "Settings" },
 ];
 
 export default function Layout() {
   const location = useLocation();
-  let user = { username: "admin", role: "admin" };
+  let user: { username: string; role: string; must_change_password?: boolean } = {
+    username: "admin",
+    role: "admin",
+  };
   try {
     const raw = localStorage.getItem("admin_user");
     if (raw) user = JSON.parse(raw);
   } catch { /* ignore */ }
-  const logout = () => {
-    localStorage.removeItem("admin_token");
-    localStorage.removeItem("admin_user");
-    window.location.href = "/login";
+  const logout = async () => {
+    try {
+      await api.logout();
+    } catch {
+      /* best-effort server token revocation */
+    } finally {
+      localStorage.removeItem("admin_token");
+      localStorage.removeItem("admin_user");
+      window.location.href = "/login";
+    }
   };
 
   return (
@@ -111,6 +122,28 @@ export default function Layout() {
             </div>
           </div>
         </header>
+
+        {user.must_change_password ? (
+          <div
+            style={{
+              padding: "10px 20px",
+              background: "rgba(245, 158, 11, 0.14)",
+              borderBottom: "1px solid var(--border)",
+              color: "var(--foreground)",
+              fontSize: 13,
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+            }}
+          >
+            <span>
+              Default administrator password is still active. Change your password in Settings before commercial use.
+            </span>
+            <Link to="/settings" style={{ color: "var(--accent)", fontWeight: 600 }}>
+              Change Password
+            </Link>
+          </div>
+        ) : null}
 
         <div style={{ padding: 20 }}>
           <Outlet />

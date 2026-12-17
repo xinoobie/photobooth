@@ -135,6 +135,10 @@ from api.payment_reconciliation_trigger import (  # noqa: E402
 
 app.include_router(reconciliation_trigger_router)
 
+from api.audit import record_audit, router as audit_router  # noqa: E402
+
+app.include_router(audit_router)
+
 
 @asynccontextmanager
 async def lifespan(app_: FastAPI):
@@ -300,9 +304,12 @@ async def list_packages(
     return [p for p in result.scalars().all()]
 
 
-@app.post("/api/packages", dependencies=[Depends(require_admin)])
+@app.post("/api/packages")
 async def create_package(
-    payload: schemas.PackageCreate, session: AsyncSession = Depends(_session)
+    payload: schemas.PackageCreate,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
 ):
     package = Package(
         name=payload.name,
@@ -314,15 +321,27 @@ async def create_package(
         category=payload.category,
     )
     session.add(package)
+    await session.flush()
+    await record_audit(
+        session,
+        action="package.created",
+        user_id=actor["id"],
+        target_type="package",
+        target_id=package.id,
+        after=payload.model_dump(),
+        request=request,
+    )
     await session.commit()
     await session.refresh(package)
     return package
 
 
-@app.put("/api/packages/{package_id}", dependencies=[Depends(require_admin)])
+@app.put("/api/packages/{package_id}")
 async def update_package(
     package_id: int,
     payload: schemas.PackageUpdate,
+    request: Request,
+    actor: dict = Depends(require_admin),
     session: AsyncSession = Depends(_session),
 ):
     result = await session.execute(
@@ -332,16 +351,31 @@ async def update_package(
     if package is None:
         raise HTTPException(status_code=404, detail="Package not found")
 
-    for key, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    before = {k: getattr(package, k, None) for k in changes}
+    for key, value in changes.items():
         setattr(package, key, value)
+    await record_audit(
+        session,
+        action="package.updated",
+        user_id=actor["id"],
+        target_type="package",
+        target_id=package.id,
+        before=before,
+        after=changes,
+        request=request,
+    )
     await session.commit()
     await session.refresh(package)
     return package
 
 
-@app.delete("/api/packages/{package_id}", dependencies=[Depends(require_admin)])
+@app.delete("/api/packages/{package_id}")
 async def delete_package(
-    package_id: int, session: AsyncSession = Depends(_session)
+    package_id: int,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
 ):
     result = await session.execute(
         select(Package).where(Package.id == package_id)
@@ -349,7 +383,17 @@ async def delete_package(
     package = result.scalars().first()
     if package is None:
         raise HTTPException(status_code=404, detail="Package not found")
+    before = {"id": package.id, "name": package.name, "price": package.price}
     await session.delete(package)
+    await record_audit(
+        session,
+        action="package.deleted",
+        user_id=actor["id"],
+        target_type="package",
+        target_id=package_id,
+        before=before,
+        request=request,
+    )
     await session.commit()
     return {"ok": True}
 
@@ -415,10 +459,12 @@ async def list_session_transactions(
     return [_serialize_transaction(t) for t in result.scalars().all()]
 
 
-@app.post("/api/transactions/{transaction_id}/verify", dependencies=[Depends(require_admin)])
+@app.post("/api/transactions/{transaction_id}/verify")
 async def verify_transaction(
     transaction_id: int,
     amount_received: float,
+    request: Request,
+    actor: dict = Depends(require_admin),
     session: AsyncSession = Depends(_session),
 ):
     result = await session.execute(
@@ -433,15 +479,29 @@ async def verify_transaction(
         return {"ok": True, "status": "completed"}
 
     if amount_received >= txn.amount:
+        before = {"status": txn.status}
         txn.status = "completed"
+        await record_audit(
+            session,
+            action="transaction.verified",
+            user_id=actor["id"],
+            target_type="transaction",
+            target_id=txn.id,
+            before=before,
+            after={"status": "completed", "amount_received": amount_received},
+            request=request,
+        )
         await session.commit()
         await session.refresh(txn)
     return _serialize_transaction(txn)
 
 
-@app.post("/api/transactions/{transaction_id}/refund", dependencies=[Depends(require_admin)])
+@app.post("/api/transactions/{transaction_id}/refund")
 async def refund_transaction(
-    transaction_id: int, session: AsyncSession = Depends(_session)
+    transaction_id: int,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
 ):
     result = await session.execute(
         select(Transaction)
@@ -452,7 +512,18 @@ async def refund_transaction(
     if txn is None:
         raise HTTPException(status_code=404, detail="Transaction not found")
     if txn.status == "completed":
+        before = {"status": txn.status}
         txn.status = "refunded"
+        await record_audit(
+            session,
+            action="transaction.refunded",
+            user_id=actor["id"],
+            target_type="transaction",
+            target_id=txn.id,
+            before=before,
+            after={"status": "refunded"},
+            request=request,
+        )
         await session.commit()
         await session.refresh(txn)
     return _serialize_transaction(txn)
@@ -478,9 +549,12 @@ async def list_vouchers(
     return [v for v in result.scalars().all()]
 
 
-@app.post("/api/vouchers", dependencies=[Depends(require_admin)])
+@app.post("/api/vouchers")
 async def create_voucher(
-    payload: schemas.VoucherCreate, session: AsyncSession = Depends(_session)
+    payload: schemas.VoucherCreate,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
 ):
     code = payload.code.upper()
     existing = await session.execute(select(Voucher).where(Voucher.code == code))
@@ -496,15 +570,27 @@ async def create_voucher(
         max_uses=payload.max_uses,
     )
     session.add(voucher)
+    await session.flush()
+    await record_audit(
+        session,
+        action="voucher.created",
+        user_id=actor["id"],
+        target_type="voucher",
+        target_id=voucher.id,
+        after={"code": code, "discount_type": payload.discount_type, "value": payload.value},
+        request=request,
+    )
     await session.commit()
     await session.refresh(voucher)
     return voucher
 
 
-@app.put("/api/vouchers/{voucher_id}", dependencies=[Depends(require_admin)])
+@app.put("/api/vouchers/{voucher_id}")
 async def update_voucher(
     voucher_id: int,
     payload: schemas.VoucherUpdate,
+    request: Request,
+    actor: dict = Depends(require_admin),
     session: AsyncSession = Depends(_session),
 ):
     result = await session.execute(
@@ -514,8 +600,20 @@ async def update_voucher(
     if voucher is None:
         raise HTTPException(status_code=404, detail="Voucher not found")
 
-    for key, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    before = {k: getattr(voucher, k, None) for k in changes}
+    for key, value in changes.items():
         setattr(voucher, key, value)
+    await record_audit(
+        session,
+        action="voucher.updated",
+        user_id=actor["id"],
+        target_type="voucher",
+        target_id=voucher.id,
+        before=before,
+        after=changes,
+        request=request,
+    )
     await session.commit()
     await session.refresh(voucher)
     return voucher

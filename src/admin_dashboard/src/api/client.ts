@@ -11,6 +11,8 @@ import type {
   Gallery,
   UploadQueueResponse,
   AuthUser,
+  RoleInfo,
+  AuditLogEntry,
   LoginResponse,
   SystemSettings,
   BackupInfo,
@@ -31,6 +33,8 @@ export type {
   Gallery,
   UploadQueueResponse,
   AuthUser,
+  RoleInfo,
+  AuditLogEntry,
   LoginResponse,
   SystemSettings,
   BackupInfo,
@@ -167,10 +171,21 @@ export const api = {
     api.post<LoginResponse>("/auth/login", { username, password }),
   pinLogin: (pin: string): Promise<LoginResponse> =>
     api.post<LoginResponse>("/auth/pin", { pin }),
+  logout: (): Promise<{ ok: boolean }> => api.post<{ ok: boolean }>("/auth/logout"),
+  rotateToken: (): Promise<LoginResponse> => api.post<LoginResponse>("/auth/rotate"),
   me: (): Promise<AuthUser> => api.get<AuthUser>("/auth/me"),
-  changePassword: (oldPassword: string, newPassword: string): Promise<{ ok: boolean }> =>
-    api.post<{ ok: boolean }>("/auth/change-password",
+  changePassword: (oldPassword: string, newPassword: string): Promise<{ ok: boolean; must_change_password?: boolean }> =>
+    api.post<{ ok: boolean; must_change_password?: boolean }>("/auth/change-password",
       { old_password: oldPassword, new_password: newPassword }),
+  listRoles: (): Promise<RoleInfo[]> => api.get<RoleInfo[]>("/roles"),
+  listAuditLogs: (params?: { action?: string; target_type?: string; limit?: number; offset?: number }): Promise<AuditLogEntry[]> => {
+    const q = new URLSearchParams();
+    if (params?.action) q.set("action", params.action);
+    if (params?.target_type) q.set("target_type", params.target_type);
+    q.set("limit", String(params?.limit ?? 100));
+    q.set("offset", String(params?.offset ?? 0));
+    return api.get<AuditLogEntry[]>(`/audit-logs?${q.toString()}`);
+  },
 
   // ---- users (admin) ----
   listUsers: (): Promise<AuthUser[]> => api.get<AuthUser[]>("/users"),

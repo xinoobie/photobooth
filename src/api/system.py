@@ -8,19 +8,21 @@ on its own (master prompt §19).
 
 from __future__ import annotations
 
+import asyncio
 from typing import AsyncIterator, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.audit_logger import record_audit
+from api.auth import require_admin, require_operator
 from app_core.logging_config import get_logger
 from database.database import get_db
 from database.models import SystemSetting
 from storage_engine.backup import BackupManager
 from storage_engine.manager import StorageManager
-from api.auth import require_admin, require_operator
 
 logger = get_logger("xinoobie.api.system")
 router = APIRouter()
@@ -59,21 +61,36 @@ async def get_settings(session: AsyncSession = Depends(_session)):
     return await _read_settings(session)
 
 
-@router.put("/api/settings", dependencies=[Depends(require_admin)])
-async def update_settings(payload: SettingsUpdate,
-                          session: AsyncSession = Depends(_session)):
+@router.put("/api/settings")
+async def update_settings(
+    payload: SettingsUpdate,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
+):
+    before = await _read_settings(session)
     for key, value in payload.settings.items():
         if key not in _EDITABLE_KEYS:
             raise HTTPException(status_code=400, detail=f"Setting not editable: {key}")
         if key == "retention_days" and (not str(value).isdigit() or int(value) < 1):
             raise HTTPException(status_code=400, detail="retention_days must be >= 1")
         result = await session.execute(
-            select(SystemSetting).where(SystemSetting.key == key))
+            select(SystemSetting).where(SystemSetting.key == key)
+        )
         row = result.scalars().first()
         if row is None:
             session.add(SystemSetting(key=key, value=str(value)))
         else:
             row.value = str(value)
+    await record_audit(
+        session,
+        action="system.settings_updated",
+        user_id=actor["id"],
+        target_type="system_settings",
+        before={k: before.get(k) for k in payload.settings},
+        after=dict(payload.settings),
+        request=request,
+    )
     await session.commit()
     return await _read_settings(session)
 
@@ -84,35 +101,82 @@ async def get_retention(session: AsyncSession = Depends(_session)):
     return {"retention_days": int(settings.get("retention_days", "90"))}
 
 
-@router.put("/api/settings/retention", dependencies=[Depends(require_admin)])
-async def set_retention(payload: RetentionUpdate,
-                        session: AsyncSession = Depends(_session)):
+@router.put("/api/settings/retention")
+async def set_retention(
+    payload: RetentionUpdate,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
+):
     if payload.retention_days < 1:
         raise HTTPException(status_code=400, detail="retention_days must be >= 1")
     result = await session.execute(
-        select(SystemSetting).where(SystemSetting.key == "retention_days"))
+        select(SystemSetting).where(SystemSetting.key == "retention_days")
+    )
     row = result.scalars().first()
+    old_val = row.value if row is not None else None
     if row is None:
-        session.add(SystemSetting(key="retention_days", value=str(payload.retention_days)))
+        session.add(
+            SystemSetting(key="retention_days", value=str(payload.retention_days))
+        )
     else:
         row.value = str(payload.retention_days)
+    await record_audit(
+        session,
+        action="system.retention_updated",
+        user_id=actor["id"],
+        target_type="system_settings",
+        before={"retention_days": old_val},
+        after={"retention_days": str(payload.retention_days)},
+        request=request,
+    )
     await session.commit()
     return {"retention_days": payload.retention_days}
 
 
-@router.post("/api/storage/cleanup", dependencies=[Depends(require_admin)])
-def run_cleanup():
+@router.post("/api/storage/cleanup")
+async def run_cleanup(
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
+):
     """Delete photos older than the configured retention policy."""
-    removed = StorageManager().cleanup_old_photos()
+    removed = await asyncio.to_thread(StorageManager().cleanup_old_photos)
+    await record_audit(
+        session,
+        action="storage.cleanup_executed",
+        user_id=actor["id"],
+        target_type="storage",
+        after={"removed": removed},
+        request=request,
+        commit=True,
+    )
     return {"removed": removed}
 
 
-# ── backup & restore (sync; run in threadpool) ──────────────────────────────
+# ── backup & restore ────────────────────────────────────────────────────────
 
-@router.post("/api/backup", dependencies=[Depends(require_admin)])
-def create_backup(payload: BackupRequest):
-    info = BackupManager().create_backup(label=payload.label,
-                                         include_photos=payload.include_photos)
+@router.post("/api/backup")
+async def create_backup(
+    payload: BackupRequest,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
+):
+    info = await asyncio.to_thread(
+        BackupManager().create_backup,
+        label=payload.label,
+        include_photos=payload.include_photos,
+    )
+    await record_audit(
+        session,
+        action="system.backup_created",
+        user_id=actor["id"],
+        target_type="backup",
+        after={"name": info.get("name"), "include_photos": payload.include_photos},
+        request=request,
+        commit=True,
+    )
     return info
 
 
@@ -121,9 +185,24 @@ def list_backups():
     return BackupManager().list_backups()
 
 
-@router.post("/api/restore/{name}", dependencies=[Depends(require_admin)])
-def restore_backup(name: str):
+@router.post("/api/restore/{name}")
+async def restore_backup(
+    name: str,
+    request: Request,
+    actor: dict = Depends(require_admin),
+    session: AsyncSession = Depends(_session),
+):
     try:
-        return BackupManager().restore_backup(name)
+        result = await asyncio.to_thread(BackupManager().restore_backup, name)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    await record_audit(
+        session,
+        action="system.backup_restored",
+        user_id=actor["id"],
+        target_type="backup",
+        after={"name": name, "restored": result.get("restored", [])},
+        request=request,
+        commit=True,
+    )
+    return result
