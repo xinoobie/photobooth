@@ -25,8 +25,10 @@ live in environment variables or a persisted key file (app_core/security).
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
+import os
 import time
 import uuid
 from datetime import datetime, timezone
@@ -53,7 +55,13 @@ from payment_engine.lifecycle import (
 )
 from payment_engine import PaymentEngine, VoucherManager, PaymentError
 from payment_engine.client import OrderResult
-from payment_engine.providers import PaymentEvent, SimulationProvider, list_providers
+from payment_engine.providers import (
+    MidtransAPIError,
+    MidtransQrisProvider,
+    PaymentEvent,
+    SimulationProvider,
+    list_providers,
+)
 from api.auth import (
     require_admin,
     require_operator,
@@ -78,6 +86,9 @@ class StartPayIn(BaseModel):
     method: str = Field(default="qris", description="payment method id (qris|gateway)")
     currency: str = Field(default="IDR", description="ISO currency code")
     voucher_code: Optional[str] = Field(default=None, description="optional voucher code")
+    provider: Optional[str] = Field(
+        default=None, description="optional explicit provider override (midtrans|simulation)"
+    )
 
 
 class StartPayOut(BaseModel):
@@ -239,6 +250,50 @@ async def pay_start(session_id: int, payload: StartPayIn,
     # Reserve the payment transaction (returned by reference, unchanged).
     txn = await _get_payment_for_session(session_id, session)
 
+    midtrans = _get_midtrans_provider()
+    use_midtrans = (
+        payload.method in ("qris", "gateway")
+        and midtrans.is_configured
+        and (
+            (payload.provider or "").strip().lower() == "midtrans"
+            or (
+                payload.provider is None
+                and os.environ.get("PAYMENT_TEST_MODE", "") != "1"
+            )
+        )
+    )
+    if use_midtrans:
+        order_id = f"XN-{row.session_id}-{int(time.time())}-{uuid.uuid4().hex[:4]}"
+        try:
+            order = await asyncio.to_thread(
+                midtrans.create_order,
+                row.session_id,
+                amount,
+                payload.currency,
+                order_id=order_id,
+            )
+        except MidtransAPIError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Midtrans QRIS charge failed: {exc}",
+            )
+        txn.method_reference = order.order_id
+        txn.provider_id = "midtrans"
+        txn.provider_transaction_id = order.reference
+        txn.amount = amount
+        txn.currency = order.currency
+        await session.commit()
+        return StartPayOut(
+            session_id=session_id,
+            order_id=order.order_id,
+            qr_code=order.qr_code,
+            expires_at=order.expires_at.isoformat(),
+            reference=order.order_id,
+            provider="midtrans",
+            amount=amount,
+            discount=0.0,
+        )
+
     # Sandbox QRIS order for the payment (offline-safe).
     order_id = f"pay_{session_id}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     qr_code = _qr_code_for_order(order_id, amount, payload.currency)
@@ -254,6 +309,119 @@ async def pay_start(session_id: int, payload: StartPayIn,
         amount=amount,
         discount=0.0,
     )
+
+
+def _get_midtrans_provider() -> MidtransQrisProvider:
+    """Factory hook for MidtransQrisProvider (monkeypatchable in tests)."""
+    return MidtransQrisProvider()
+
+
+@router.post("/{session_id}/poll", dependencies=[Depends(require_operator)])
+async def pay_poll(session_id: int, session: AsyncSession = Depends(_session)):
+    """Poll Midtrans Core API v2 status for a pending QRIS transaction.
+
+    Allows local booth PCs without a public webhook URL to settle payments
+    automatically as soon as the customer completes QRIS payment (DANA, GoPay,
+    OVO, ShopeePay, or M-Banking). Uses the exact same idempotent lifecycle and
+    entitlement grant as webhooks.
+    """
+    row = await _get_session_row(session_id, session)
+    txn = await _get_payment_for_session(session_id, session)
+
+    if txn.status == "paid":
+        entitled = await _entitlement_for_session(session_id, session)
+        return {
+            "session_id": session_id,
+            "order_id": txn.method_reference,
+            "provider_status": "settlement",
+            "status": "paid",
+            "paid": True,
+            "entitled": entitled is not None,
+            "entitlement_id": entitled,
+        }
+
+    midtrans = _get_midtrans_provider()
+    if not midtrans.is_configured:
+        raise HTTPException(
+            status_code=503,
+            detail="Midtrans provider is not configured (set MIDTRANS_SERVER_KEY)",
+        )
+    if not txn.method_reference:
+        raise HTTPException(status_code=409, detail="No order reference to poll")
+
+    try:
+        remote = await asyncio.to_thread(midtrans.check_status, txn.method_reference)
+    except MidtransAPIError as exc:
+        raise HTTPException(status_code=502, detail=f"Midtrans status check failed: {exc}")
+
+    remote_status = remote["status"]
+    remote_amount = float(remote.get("amount") or 0.0)
+    remote_currency = str(remote.get("currency") or "IDR").upper()
+    expected_currency = str(getattr(txn, "currency", None) or "IDR").upper()
+
+    if remote_status == "paid":
+        if abs(remote_amount - float(txn.amount)) > 0.01:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Midtrans gross_amount mismatch: expected {txn.amount}, got {remote_amount}",
+            )
+        if remote_currency != expected_currency:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Midtrans currency mismatch: expected {expected_currency}, got {remote_currency}",
+            )
+        ev = PaymentEvent(
+            order_ref=txn.method_reference,
+            event_type="payment.success",
+            payload=remote.get("raw") or remote,
+            signature_valid=True,
+        )
+        await _apply_success_event(txn, session, ev)
+        entitled = await _entitlement_for_session(session_id, session)
+        return {
+            "session_id": session_id,
+            "order_id": txn.method_reference,
+            "provider_status": remote["provider_status"],
+            "status": "paid",
+            "paid": True,
+            "entitled": entitled is not None,
+            "entitlement_id": entitled,
+        }
+
+    if remote_status == "expired":
+        ev = PaymentEvent(
+            order_ref=txn.method_reference,
+            event_type="payment.expired",
+            payload=remote.get("raw") or remote,
+            signature_valid=True,
+        )
+        await _apply_expired_event(txn, session, ev)
+    elif remote_status == "cancelled":
+        ev = PaymentEvent(
+            order_ref=txn.method_reference,
+            event_type="payment.cancelled",
+            payload=remote.get("raw") or remote,
+            signature_valid=True,
+        )
+        await _apply_cancelled_event(txn, session, ev)
+    elif remote_status == "failed":
+        ev = PaymentEvent(
+            order_ref=txn.method_reference,
+            event_type="payment.failed",
+            payload=remote.get("raw") or remote,
+            signature_valid=True,
+        )
+        await _apply_failed_event(txn, session, ev)
+
+    return {
+        "session_id": session_id,
+        "order_id": txn.method_reference,
+        "provider_status": remote["provider_status"],
+        "status": remote_status,
+        "paid": False,
+        "entitled": False,
+        "entitlement_id": None,
+    }
 
 
 @router.get("/{session_id}/start", response_model=PaymentStatusOut,

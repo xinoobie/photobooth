@@ -20,6 +20,8 @@ from payment_engine.engine import (
     WebhookReceipt,
 )
 from payment_engine.providers import (
+    MidtransAPIError,
+    MidtransQrisProvider,
     QrisOrder,
     MidtransSandboxProvider,
     PaymentProvider,
@@ -45,6 +47,8 @@ __all__ = [
     "PaymentProvider",
     "QrisOrder",
     "SimulationProvider",
+    "MidtransAPIError",
+    "MidtransQrisProvider",
     "MidtransSandboxProvider",
     "XenditSandboxProvider",
     "get_provider",

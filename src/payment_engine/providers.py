@@ -16,14 +16,17 @@ Security rules (§5):
 
 from __future__ import annotations
 
+import base64
 import hmac
 import hashlib
 import json
 import os
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Iterable, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Iterable, Optional
 
 from app_core.logging_config import get_logger
 from app_core.config import Config
@@ -441,14 +444,342 @@ def is_simulation_allowed() -> bool:
     return env_mode == "1" or config_mode == "test"
 
 
+_MIDTRANS_STATUS_TO_NORMALIZED: dict[str, str] = {
+    "settlement": "paid",
+    "capture": "paid",
+    "pending": "pending",
+    "expire": "expired",
+    "cancel": "cancelled",
+    "deny": "failed",
+    "failure": "failed",
+    "refund": "refunded",
+    "partial_refund": "partially_refunded",
+}
+
+
+class MidtransAPIError(RuntimeError):
+    """Raised when Midtrans Core API returns a non-success response or transport error."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None, body: Any = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+
+
+def _parse_midtrans_expiry(raw: Optional[str], fallback_minutes: int = 15) -> datetime:
+    """Parse Midtrans ``expiry_time`` (``YYYY-MM-DD HH:MM:SS`` WIB or ISO-8601) into UTC."""
+    if raw:
+        text = str(raw).strip()
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                dt = datetime.strptime(text, fmt)
+                if dt.tzinfo is None:
+                    # Midtrans Core API returns expiry_time in Asia/Jakarta (UTC+7).
+                    wib = timezone(timedelta(hours=7))
+                    dt = dt.replace(tzinfo=wib)
+                return dt.astimezone(timezone.utc)
+            except ValueError:
+                continue
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return datetime.now(timezone.utc) + timedelta(minutes=max(1, int(fallback_minutes)))
+
+
+def _default_midtrans_http(
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    payload: Optional[bytes],
+    timeout: float,
+) -> tuple[int, bytes]:
+    req = urllib.request.Request(url, data=payload, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read()
+    except urllib.error.HTTPError as exc:
+        body = exc.read() if hasattr(exc, "read") else b""
+        return int(exc.code), body
+    except urllib.error.URLError as exc:
+        raise MidtransAPIError(f"Midtrans network error: {exc.reason}") from exc
+
+
+class MidtransQrisProvider(LiveProvider):
+    """Real Midtrans Core API v2 Dynamic QRIS provider (Sandbox & Production).
+
+    Generates EMVCo QRIS strings scannable by DANA, GoPay, OVO, ShopeePay,
+    LinkAja, and all Indonesian M-Banking apps, and supports server-side
+    status polling (``GET /v2/{order_id}/status``) so local kiosk PCs do not
+    require a public webhook URL.
+
+    Environment variables:
+      * ``MIDTRANS_SERVER_KEY`` (required) — SB-Mid-server-... or Mid-server-...
+      * ``MIDTRANS_IS_PRODUCTION`` (optional, default ``false``) — ``true`` for live
+      * ``MIDTRANS_QRIS_ACQUIRER`` (optional, default ``gopay``) — ``gopay`` | ``airpay shopee``
+      * ``MIDTRANS_EXPIRY_MINUTES`` (optional, default ``15``)
+    """
+
+    name = "MidtransQRIS"
+    is_sandbox = False
+
+    def __init__(
+        self,
+        *,
+        http_client: Optional[
+            Callable[[str, str, dict[str, str], Optional[bytes], float], tuple[int, bytes]]
+        ] = None,
+        timeout: float = 15.0,
+    ) -> None:
+        super().__init__(self.name, ("MIDTRANS_SERVER_KEY",))
+        self._http = http_client or _default_midtrans_http
+        self._timeout = float(timeout)
+
+    @property
+    def is_production(self) -> bool:
+        raw = (os.environ.get("MIDTRANS_IS_PRODUCTION") or "").strip().lower()
+        return raw in ("1", "true", "yes", "on")
+
+    @property
+    def base_url(self) -> str:
+        override = (os.environ.get("MIDTRANS_BASE_URL") or "").strip().rstrip("/")
+        if override:
+            return override
+        return (
+            "https://api.midtrans.com"
+            if self.is_production
+            else "https://api.sandbox.midtrans.com"
+        )
+
+    @property
+    def acquirer(self) -> str:
+        val = (os.environ.get("MIDTRANS_QRIS_ACQUIRER") or "gopay").strip().lower()
+        return val if val in ("gopay", "airpay shopee") else "gopay"
+
+    @property
+    def expiry_minutes(self) -> int:
+        raw = (os.environ.get("MIDTRANS_EXPIRY_MINUTES") or "15").strip()
+        try:
+            return max(1, min(1440, int(raw)))
+        except ValueError:
+            return 15
+
+    def _auth_headers(self) -> dict[str, str]:
+        server_key = self._key("MIDTRANS_SERVER_KEY")
+        token = base64.b64encode(f"{server_key}:".encode("utf-8")).decode("ascii")
+        return {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": f"Basic {token}",
+        }
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        self._require_ready()
+        url = f"{self.base_url}{path}"
+        raw_payload = json.dumps(body).encode("utf-8") if body is not None else None
+        status_code, resp_bytes = self._http(
+            method, url, self._auth_headers(), raw_payload, self._timeout
+        )
+        try:
+            data = json.loads(resp_bytes.decode("utf-8", "replace")) if resp_bytes else {}
+        except ValueError as exc:
+            raise MidtransAPIError(
+                f"Midtrans returned non-JSON response (HTTP {status_code})",
+                status_code=status_code,
+                body=resp_bytes.decode("utf-8", "replace"),
+            ) from exc
+
+        api_code = str(data.get("status_code") or status_code)
+        if status_code >= 400 or (api_code.isdigit() and int(api_code) >= 400):
+            msg = str(data.get("status_message") or f"Midtrans HTTP {status_code}")
+            raise MidtransAPIError(msg, status_code=status_code, body=data)
+        return data
+
+    def create_order(
+        self,
+        session_id: str,
+        amount: float,
+        currency: str = "IDR",
+        **kwargs,
+    ) -> QrisOrder:
+        """Charge a dynamic Midtrans QRIS order via ``POST /v2/charge``."""
+        self._require_ready()
+        gross_amount = int(round(float(amount)))
+        if gross_amount <= 0:
+            raise ValueError("QRIS charge amount must be > 0")
+
+        order_id = str(
+            kwargs.get("order_id") or f"XN-{session_id}-{int(time.time())}"
+        ).strip()
+        exp_min = int(kwargs.get("expiry_minutes") or self.expiry_minutes)
+        acq = str(kwargs.get("acquirer") or self.acquirer)
+
+        payload: dict[str, Any] = {
+            "payment_type": "qris",
+            "transaction_details": {
+                "order_id": order_id,
+                "gross_amount": gross_amount,
+            },
+            "qris": {"acquirer": acq},
+            "custom_expiry": {
+                "expiry_duration": exp_min,
+                "unit": "minute",
+            },
+        }
+        data = self._request("POST", "/v2/charge", payload)
+
+        # Prefer raw EMVCo qr_string (renders directly into QRWidget offline-safe);
+        # fall back to Midtrans generate-qr-code action URL if qr_string absent.
+        qr_value = str(data.get("qr_string") or "").strip()
+        if not qr_value:
+            for action in data.get("actions") or []:
+                if isinstance(action, dict) and action.get("name") == "generate-qr-code":
+                    qr_value = str(action.get("url") or "").strip()
+                    break
+        if not qr_value:
+            raise MidtransAPIError(
+                "Midtrans charge response did not include qr_string or QR URL",
+                body=data,
+            )
+
+        expires_at = _parse_midtrans_expiry(data.get("expiry_time"), fallback_minutes=exp_min)
+        raw_status = str(data.get("transaction_status") or "pending").lower()
+        normalized = _MIDTRANS_STATUS_TO_NORMALIZED.get(raw_status, "pending")
+        reference = str(data.get("transaction_id") or order_id)
+
+        order = QrisOrder(
+            order_id=str(data.get("order_id") or order_id),
+            session_id=session_id,
+            amount=float(gross_amount),
+            currency=str(data.get("currency") or currency or "IDR"),
+            qr_code=qr_value,
+            expires_at=expires_at,
+            reference=reference,
+            status=normalized,
+        )
+        logger.info(
+            "Midtrans QRIS order created: order_id=%s amount=%d mode=%s",
+            order.order_id,
+            gross_amount,
+            "production" if self.is_production else "sandbox",
+        )
+        return order
+
+    def check_status(self, order_id: str) -> dict[str, Any]:
+        """Poll ``GET /v2/{order_id}/status`` and normalize transaction state."""
+        data = self._request("GET", f"/v2/{order_id}/status")
+        raw_status = str(data.get("transaction_status") or "pending").strip().lower()
+        normalized = _MIDTRANS_STATUS_TO_NORMALIZED.get(raw_status, "pending")
+        try:
+            gross = float(data.get("gross_amount") or 0.0)
+        except (TypeError, ValueError):
+            gross = 0.0
+        return {
+            "order_id": str(data.get("order_id") or order_id),
+            "status": normalized,
+            "provider_status": raw_status,
+            "amount": gross,
+            "currency": str(data.get("currency") or "IDR"),
+            "transaction_id": str(data.get("transaction_id") or ""),
+            "payment_type": str(data.get("payment_type") or "qris"),
+            "raw": data,
+        }
+
+    def cancel_order(self, order_id: str) -> dict[str, Any]:
+        """Cancel an unpaid QRIS order via ``POST /v2/{order_id}/cancel``."""
+        return self._request("POST", f"/v2/{order_id}/cancel", {})
+
+    def refund_order(
+        self,
+        order_id: str,
+        *,
+        amount: Optional[float] = None,
+        reason: str = "operator_refund",
+    ) -> dict[str, Any]:
+        """Issue a full or partial refund via ``POST /v2/{order_id}/refund``."""
+        body: dict[str, Any] = {"reason": reason}
+        if amount is not None:
+            body["amount"] = int(round(float(amount)))
+        return self._request("POST", f"/v2/{order_id}/refund", body)
+
+    def verify_signature(self, payload: bytes, signature: Optional[str]) -> bool:
+        server_key = self._key("MIDTRANS_SERVER_KEY")
+        if not server_key or not self.is_configured:
+            return False
+
+        data: Optional[dict] = None
+        try:
+            parsed = json.loads(payload.decode("utf-8", "replace"))
+            if isinstance(parsed, dict):
+                data = parsed
+        except (ValueError, TypeError):
+            data = None
+
+        provided = (signature or "").strip()
+        if provided.upper().startswith("SHA512="):
+            provided = provided.split("=", 1)[1].strip()
+        if not provided and data is not None:
+            provided = str(data.get("signature_key", "") or "").strip()
+        if not provided:
+            return False
+
+        if data is not None and all(
+            k in data for k in ("order_id", "status_code", "gross_amount")
+        ):
+            raw_sig_input = (
+                f"{data['order_id']}{data['status_code']}"
+                f"{data['gross_amount']}{server_key}"
+            ).encode("utf-8")
+            expected_midtrans = hashlib.sha512(raw_sig_input).hexdigest()
+            if hmac.compare_digest(expected_midtrans, provided.lower()):
+                return True
+
+        expected_hmac = hmac.new(
+            server_key.encode("utf-8"), payload, hashlib.sha512
+        ).hexdigest()
+        return hmac.compare_digest(expected_hmac, provided.lower())
+
+    def parse_webhook(self, body: bytes, signature: Optional[str]) -> PaymentEvent:
+        self._require_ready()
+        if not self.verify_signature(body, signature):
+            raise ValueError("Invalid Midtrans webhook signature")
+        try:
+            data = json.loads(body.decode("utf-8", "replace"))
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Invalid Midtrans webhook JSON payload") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Invalid Midtrans webhook JSON object")
+        order_ref = str(data.get("order_id") or data.get("order_ref") or "").strip()
+        if not order_ref:
+            raise ValueError("Missing order_id in Midtrans webhook")
+        raw_status = str(data.get("transaction_status") or data.get("status") or "").strip().lower()
+        event_type = _MIDTRANS_STATUS_TO_EVENT.get(
+            raw_status, str(data.get("event") or "payment.pending")
+        )
+        return PaymentEvent(
+            order_ref=order_ref,
+            event_type=event_type,
+            payload=data,
+            signature_valid=True,
+        )
+
+
 # seed providers (order matters: simulation first as fallback)
 register_provider(SimulationProvider())
 register_provider(MidtransSandboxProvider())
+register_provider(MidtransQrisProvider())
 register_provider(XenditSandboxProvider())
 
 __all__ = [
     "PaymentProvider", "QrisOrder", "PaymentEvent",
     "SimulationProvider", "LiveProvider",
+    "MidtransAPIError", "MidtransQrisProvider",
     "MidtransSandboxProvider", "XenditSandboxProvider",
     "list_providers", "get_provider", "available_providers",
 ]
