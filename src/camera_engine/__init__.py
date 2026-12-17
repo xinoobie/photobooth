@@ -8,13 +8,20 @@ from .base import (
     Camera, CameraBackend, CameraCapabilities, CameraError, CameraInfo,
     save_frame_jpeg, wait_for_fresh_frame,
 )
-from .backends import MockBackend, MockCamera, OpenCVBackend, OpenCVCamera
-from .manager import CameraManager, get_camera_manager
+from .backends import (
+    MockBackend,
+    MockCamera,
+    OpenCVBackend,
+    OpenCVCamera,
+    SonySDKBackend,
+)
+from .manager import CameraManager, get_camera_manager, is_production_environment
 from .profiles import CameraProfile, CameraProfileManager
 
 __all__ = [
     "Camera", "CameraBackend", "CameraCapabilities", "CameraError", "CameraInfo",
     "CameraManager", "CameraProfile", "CameraProfileManager",
-    "MockBackend", "MockCamera", "OpenCVBackend", "OpenCVCamera",
-    "get_camera_manager", "save_frame_jpeg", "wait_for_fresh_frame",
+    "MockBackend", "MockCamera", "OpenCVBackend", "OpenCVCamera", "SonySDKBackend",
+    "get_camera_manager", "is_production_environment",
+    "save_frame_jpeg", "wait_for_fresh_frame",
 ]
