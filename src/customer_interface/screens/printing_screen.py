@@ -156,7 +156,7 @@ class PrintingScreen(BaseScreen):
                     return tmp.name
         # Fallback: a quiet placeholder frame so the flow never dead-ends.
         img = QImage(420, 300, QImage.Format_RGB32)
-        img.fill(QColor(30, 41, 59).toArgb32())
+        img.fill(QColor(30, 41, 59))
         tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
         tmp.close()
         img.save(tmp.name, "PNG")

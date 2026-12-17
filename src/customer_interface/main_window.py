@@ -21,6 +21,7 @@ from PySide6.QtGui import QFont, QGuiApplication, QScreen
 from app_core.config import Config
 from app_core.utils import generate_session_id
 from app_core.logging_config import get_logger
+from .staff_controls import OperatingMode, StaffAssistController
 
 logger = get_logger("xinoobie.customer_interface")
 
@@ -59,6 +60,11 @@ class MainApplicationWindow(QMainWindow):
         # Application state
         self.current_screen = None
         self.session_id = None
+        self.package = None
+        self.entitlement = None
+        self.capture_workflow = None
+        self.operating_mode = OperatingMode.CUSTOMER
+        self.staff_controller = StaffAssistController()
         self.current_language = Config.instance().language
         self.screens = {}
 
@@ -147,8 +153,31 @@ class MainApplicationWindow(QMainWindow):
                     Config.instance().window_width,
                     Config.instance().window_height,
                 )
-            # Set minimum size to 1080p
-            self.setMinimumSize(1920, 1080)
+            # Support target Windows kiosk resolutions (1366x768, 1920x1080, 1080x1920)
+            self.setMinimumSize(800, 600)
+
+    def set_operating_mode(self, mode: str, *, staff_token: str | None = None) -> str:
+        """Switch between self-service (customer) and RBAC-verified staff mode."""
+        if mode == OperatingMode.STAFF:
+            self.staff_controller.authenticate_token(staff_token)
+            self.operating_mode = OperatingMode.STAFF
+        elif mode == OperatingMode.CUSTOMER:
+            self.staff_controller.clear_staff_session()
+            self.operating_mode = OperatingMode.CUSTOMER
+        else:
+            raise ValueError(f"Unsupported operating mode: {mode!r}")
+        self.logger.info("Operating mode set: %s", self.operating_mode)
+        return self.operating_mode
+
+    def reset_session(self) -> None:
+        """Reset all per-session state and return to the Welcome screen."""
+        self.session_id = None
+        self.package = None
+        self.entitlement = None
+        self.capture_workflow = None
+        self._retake_session_id = None
+        self._retakes_used = 0
+        self.show_screen("welcome")
 
     def show_screen(self, screen_name: str):
         """Switch to the named screen."""
