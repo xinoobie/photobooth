@@ -19,7 +19,33 @@ class Timestamped(BaseModel):
     updated_at: Optional[datetime] = None
 
 
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    status: int
+    correlation_id: str
+    timestamp: str
+
+
+class ErrorEnvelope(BaseModel):
+    detail: object
+    error: ErrorDetail
+
+
+class HealthResponse(BaseModel):
+    status: str
+    database: str
+    timestamp: str
+
+
 # ── sessions ────────────────────────────────────────────────────────────────
+
+class SessionCreate(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=64)
+    user_id: int = Field(..., ge=1)
+    package_id: Optional[int] = Field(None, ge=1)
+    language: str = Field(default="id", min_length=2, max_length=8)
+
 
 class SessionList(BaseModel):
     id: int
@@ -32,6 +58,9 @@ class SessionList(BaseModel):
     status: str
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    capture_quota: int = 0
+    retake_quota: int = 0
+    print_quota: int = 0
     total_photos: int = 0
     total_prints: int = 0
     total_revenue: float = 0.0
@@ -84,26 +113,19 @@ class TransactionList(BaseModel):
     session_id: int
     package_name: str
     amount: float
+    currency: str = "IDR"
     payment_method: str
     method_reference: Optional[str] = None
+    provider_id: Optional[str] = None
     status: str
     voucher_code: Optional[str] = None
     discount_amount: float = 0.0
+    refunded_amount: float = 0.0
     created_at: Optional[datetime] = None
 
 
 class TransactionResponse(TransactionList):
-    id: int
-    session_id: int
-    package_name: str
-    amount: float
-    payment_method: str
-    method_reference: Optional[str] = None
-    status: str
-    voucher_code: Optional[str] = None
-    discount_amount: float = 0.0
     notes: Optional[str] = None
-    created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -229,3 +251,42 @@ class LoginResponse(BaseModel):
     user_id: Optional[int] = None
     role: Optional[str] = None
     detail: Optional[str] = None
+
+
+# ── entitlements & payment events ───────────────────────────────────────────
+
+class EntitlementResponse(BaseModel):
+    entitlement_id: str
+    session_id: str
+    transaction_id: Optional[int] = None
+    package_id: Optional[int] = None
+    package_snapshot: dict
+    capture_quota: int = 0
+    retake_quota: int = 0
+    duration_seconds: int = 0
+    print_quota: int = 0
+    filters: list = []
+    frames: dict = {}
+    effects: dict = {}
+    gallery_entitled: bool = False
+    gallery_expires_at: Optional[str] = None
+    revoked: bool = False
+    created_at: str
+
+
+class PaymentEventResponse(BaseModel):
+    id: int
+    order_ref: str
+    event_type: str
+    signature_valid: bool
+    provider_id: Optional[str] = None
+    provider_transaction_id: Optional[str] = None
+    provider_amount: Optional[float] = None
+    provider_currency: Optional[str] = None
+    provider_status: Optional[str] = None
+    payment_status: Optional[str] = None
+    validation_status: Optional[str] = None
+    validation_notes: Optional[str] = None
+    received_at: str
+
+    model_config = ConfigDict(from_attributes=True)

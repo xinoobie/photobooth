@@ -133,9 +133,11 @@ def test_db(tmp_path):
     # aiosqlite keeps a worker-thread handle open on Windows for a moment;
     # retry the unlink until the file is released.
     db_path = Path(db_path)
-    for _ in range(15):
-        try:
-            db_path.unlink(missing_ok=True)
-            break
-        except PermissionError:
-            time.sleep(0.25)
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(f"{db_path}{suffix}")
+        for _ in range(15):
+            try:
+                candidate.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                time.sleep(0.25)

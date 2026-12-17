@@ -112,6 +112,9 @@ class Session(Base):
         DateTime, onupdate=utcnow
     )
     duration_seconds: Mapped[Optional[int]] = mapped_column(Integer)
+    capture_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    retake_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    print_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_photos: Mapped[int] = mapped_column(Integer, default=0)
     total_prints: Mapped[int] = mapped_column(Integer, default=0)
     total_revenue: Mapped[float] = mapped_column(Float, default=0.0)
@@ -305,6 +308,10 @@ class Transaction(Base):
     # D3.2 RP-1: canonical adapter identity (simulation|midtrans|xendit).
     # Nullable for legacy transactions; immutable once set.
     provider_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    provider_transaction_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True
+    )
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="IDR")
     status: Mapped[str] = mapped_column(
         String(32), nullable=False
     )  # pending, completed, failed, refunded
@@ -527,3 +534,64 @@ class ActivityLog(Base):
     user: Mapped["User"] = relationship("User", back_populates="activity_logs")
 
 Index("idx_activity_logs_created", "created_at.desc()")
+
+
+class Entitlement(Base):
+    """Immutable entitlement snapshot issued upon verified payment."""
+
+    __tablename__ = "entitlements"
+
+    entitlement_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(64), unique=True, nullable=False, index=True
+    )
+    transaction_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    package_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    package_snapshot: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    capture_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    retake_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    print_quota: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    filters: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    frames: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    effects: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    gallery_entitled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    gallery_expires_at: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    revoked: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class PaymentEvent(Base):
+    """Idempotency and audit ledger for gateway webhook/reconciliation events."""
+
+    __tablename__ = "payment_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    order_ref: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    signature_valid: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    received_at: Mapped[str] = mapped_column(Text, nullable=False)
+    provider_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    provider_transaction_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True
+    )
+    provider_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    provider_currency: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
+    provider_status: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    payment_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    validation_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    validation_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    validation_at: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class SchemaVersion(Base):
+    """Tracks applied database schema migration versions."""
+
+    __tablename__ = "schema_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    checksum: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    applied_at: Mapped[str] = mapped_column(Text, nullable=False)

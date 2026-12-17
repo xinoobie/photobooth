@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import log_utils
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -51,6 +52,17 @@ class Database:
                 future=True,
                 connect_args={"check_same_thread": False},
             )
+
+            @event.listens_for(self._engine.sync_engine, "connect")
+            def _configure_sqlite_connection(dbapi_conn, _connection_record):
+                cursor = dbapi_conn.cursor()
+                try:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+                    cursor.execute("PRAGMA foreign_keys=ON")
+                    cursor.execute("PRAGMA busy_timeout=5000")
+                finally:
+                    cursor.close()
+
         return self._engine
 
     @property
@@ -160,11 +172,14 @@ class Database:
         # entitlements: package snapshot + quota policy so paid sessions can
         # be recovered after restart (master prompt S6).
         cols = await conn.exec_driver_sql("PRAGMA table_info(entitlements)")
-        if "session_id" not in names:
+        ent_names = {row[1] for row in cols.fetchall()}
+        if "session_id" not in ent_names:
             await conn.exec_driver_sql(
                 """CREATE TABLE IF NOT EXISTS entitlements (
                     entitlement_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL UNIQUE,
+                    transaction_id INTEGER,
+                    package_id INTEGER,
                     package_snapshot TEXT NOT NULL DEFAULT '{}',
                     capture_quota INTEGER NOT NULL DEFAULT 0,
                     retake_quota INTEGER NOT NULL DEFAULT 0,
@@ -180,6 +195,13 @@ class Database:
                 );"""
             )
             logger.info("Created entitlements table")
+        else:
+            for col in ("transaction_id", "package_id"):
+                if col not in ent_names:
+                    await conn.exec_driver_sql(
+                        f"ALTER TABLE entitlements ADD COLUMN {col} INTEGER"
+                    )
+                    logger.info("Added entitlements.%s column", col)
 
         # sessions: quota/duration columns required for entitlement recovery.
         cols = await conn.exec_driver_sql("PRAGMA table_info(sessions)")
@@ -310,6 +332,30 @@ class Database:
                 "D3.1 dedup index migration failed - idempotency protection "
                 "disabled: %s", exc)
             raise
+
+        # ── Phase 2: versioned migration ledger (schema_versions) ───────────
+        await conn.exec_driver_sql(
+            """CREATE TABLE IF NOT EXISTS schema_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                version TEXT NOT NULL UNIQUE,
+                description TEXT,
+                checksum TEXT,
+                applied_at TEXT NOT NULL
+            )"""
+        )
+        now_utc = datetime.now(timezone.utc).isoformat()
+        baseline_versions = [
+            ("001_initial_schema", "Core tables from schema.sql"),
+            ("002_payment_events_and_entitlements", "payment_events, entitlements, session quotas, transaction paid_at/currency"),
+            ("003_d3_validation_and_provider_identity", "D3.1/D3.2 validation columns, provider_id, accepted-only partial unique index"),
+            ("004_phase2_entitlement_links_and_wal", "entitlements transaction_id/package_id links, SQLite WAL + FK pragmas"),
+        ]
+        for version, desc in baseline_versions:
+            await conn.exec_driver_sql(
+                "INSERT OR IGNORE INTO schema_versions (version, description, applied_at) "
+                "VALUES (?, ?, ?)",
+                (version, desc, now_utc),
+            )
 
     async def get_session(self) -> AsyncSession:
         """Get a new async session."""
