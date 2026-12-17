@@ -22,15 +22,16 @@ REM ============================================================================
 
 setlocal enabledelayedexpansion
 
-set "PSScriptRoot=%~dp0"
-set "PSScriptRoot=%PSScriptRoot:~0,-1%"
+set "SCRIPT_DIR=%~dp0"
+for %%I in ("%SCRIPT_DIR%..") do set "PROJECT_ROOT=%%~fI"
 
 set "DEST=%~1"
-if "%DEST%"=="" set "DEST=%PSScriptRoot%\XinoobiePhotobooth-portable"
+if "%DEST%"=="" set "DEST=%PROJECT_ROOT%\dist\XinoobiePhotobooth-portable"
 
 echo.
 echo [create_portable] Building portable Xinoobie Photobooth
-echo [create_portable] Destination: %DEST%
+echo [create_portable] Project root: %PROJECT_ROOT%
+echo [create_portable] Destination:  %DEST%
 echo.
 
 if not exist "%DEST%" mkdir "%DEST%"
@@ -41,21 +42,23 @@ if exist "%VENV%" rmdir /s /q "%VENV%"
 python -m venv "%VENV%"
 call "%VENV%\Scripts\activate.bat"
 pip install --quiet --upgrade pip
-pip install --quiet -r "%PSScriptRoot%\requirements.txt"
+pip install --quiet -r "%PROJECT_ROOT%\requirements.txt"
 
 REM 2) Copy the app + config + assets into the destination folder.
-xcopy /E /I /Y "%PSScriptRoot%\src"  "%DEST%\src"
-xcopy /E /I /Y "%PSScriptRoot%\config" "%DEST%\config"
-xcopy /E /I /Y "%PSScriptRoot%\assets" "%DEST%\assets"
-xcopy /E /I /Y "%PSScriptRoot%\data"  "%DEST%\data"   2>nul
-xcopy /E /I /Y "%PSScriptRoot%\logs"  "%DEST%\logs"   2>nul
+xcopy /E /I /Y "%PROJECT_ROOT%\src"  "%DEST%\src"
+xcopy /E /I /Y "%PROJECT_ROOT%\config" "%DEST%\config"
+xcopy /E /I /Y "%PROJECT_ROOT%\assets" "%DEST%\assets"
+if exist "%DEST%\config\config.local.json" del /f /q "%DEST%\config\config.local.json"
+mkdir "%DEST%\data" 2>nul
+mkdir "%DEST%\logs" 2>nul
 
 REM 3) Add a launcher that runs entirely from the portable folder (%~dp0).
 (
 echo @echo off
 echo set "DATA_DIR=%%~dp0data"
+echo set "PYTHONPATH=%%~dp0src"
 echo set "XINOBIE_ASSETS=%%~dp0assets"
-echo "%%~dp0venv\Scripts\python.exe" "%%~dp0src\main.py"
+echo "%%~dp0venv\Scripts\python.exe" "%%~dp0src\main.py" %%*
 ) > "%DEST%\xinoobie_kiosk.bat"
 
 echo.

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,17 @@ try:
 except ImportError:
     _HAVE_YAML = False
 
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+def _resolve_base_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass).resolve()
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent.parent
+
+
+BASE_DIR = _resolve_base_dir()
 APP_NAME = "Xinoobie Photobooth"
 APP_VERSION = "0.1.0"
 DEFAULT_DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / APP_NAME

@@ -87,6 +87,17 @@ def build_installer(*, name: str = "XinoobiePhotobooth", version: str = "1.0.0")
     setup = DIST / f"{name}-Setup-{version}.exe"
     if setup.exists():
         print(f"\nInstaller built: {setup} ({setup.stat().st_size / 1e6:.1f} MB)")
+        sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
+        from release_manifest import generate_release_metadata
+
+        generate_release_metadata(
+            DIST,
+            name=name,
+            version=version,
+            build_portable=False,
+            project_root=PROJECT_ROOT,
+        )
+        print(f"Updated release checksums in {DIST / 'SHA256SUMS.txt'}")
     else:
         print("\nmakensis finished; check output above for the installer path.")
 

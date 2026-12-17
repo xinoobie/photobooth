@@ -55,8 +55,14 @@ def run(cmd: list[str]) -> subprocess.CompletedProcess:
     return result
 
 
-def build(*, clean: bool = False, onefile: bool = False,
-          name: str = "XinoobiePhotobooth") -> None:
+def build(
+    *,
+    clean: bool = False,
+    onefile: bool = False,
+    name: str = "XinoobiePhotobooth",
+    version: str = "1.0.0",
+    portable: bool = False,
+) -> Path:
     py = resolve_python()
     entry = SRC_DIR / "main.py"
     if not entry.exists():
@@ -80,11 +86,18 @@ def build(*, clean: bool = False, onefile: bool = False,
     ]
     for mod in HIDDEN_IMPORTS:
         cmd += ["--hidden-import", mod]
-    # Bundle runtime data (config + assets) next to the executable.
+    cmd += ["--collect-submodules", "customer_interface"]
+    # Bundle runtime data (config + assets + SQLite schema + built admin dashboard).
     for data in ("config", "assets"):
         src = PROJECT_ROOT / data
         if src.exists():
             cmd += ["--add-data", f"{src}{sep}{data}"]
+    schema_sql = SRC_DIR / "database" / "schema.sql"
+    if schema_sql.exists():
+        cmd += ["--add-data", f"{schema_sql}{sep}database"]
+    admin_dist = SRC_DIR / "admin_dashboard" / "dist"
+    if admin_dist.exists():
+        cmd += ["--add-data", f"{admin_dist}{sep}admin_dashboard/dist"]
     cmd.append(str(entry))
 
     run(cmd)
@@ -92,9 +105,29 @@ def build(*, clean: bool = False, onefile: bool = False,
     dist = PROJECT_ROOT / "dist"
     if not dist.exists():
         raise SystemExit("PyInstaller finished but 'dist/' was not created.")
-    print(f"\nBuilt successfully -> {dist}")
+
+    # Never ship local secret overrides inside a built bundle.
+    for leaked in dist.rglob("config.local.json"):
+        leaked.unlink(missing_ok=True)
+    for leaked in dist.rglob(".env"):
+        leaked.unlink(missing_ok=True)
+
+    # Generate build-metadata.json, SHA256SUMS.txt, release-manifest.json,
+    # and optional self-contained portable ZIP.
+    sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
+    from release_manifest import generate_release_metadata
+
+    meta = generate_release_metadata(
+        dist,
+        name=name,
+        version=version,
+        build_portable=portable and not onefile,
+        project_root=PROJECT_ROOT,
+    )
+    print(f"\nBuilt successfully -> {dist} (version={version}, commit={meta['git_short_commit']})")
     for item in sorted(dist.iterdir()):
         print("  *", item.name)
+    return dist
 
 
 if __name__ == "__main__":
@@ -103,5 +136,18 @@ if __name__ == "__main__":
     parser.add_argument("--onefile", action="store_true", default=False,
                         help="Build a single executable (default: one-folder bundle).")
     parser.add_argument("--name", default="XinoobiePhotobooth", help="Output name.")
+    parser.add_argument("--version", default="1.0.0", help="Release version string.")
+    parser.add_argument(
+        "--portable",
+        action="store_true",
+        default=False,
+        help="Also create a self-contained portable ZIP package.",
+    )
     args = parser.parse_args()
-    build(clean=args.clean, onefile=args.onefile, name=args.name)
+    build(
+        clean=args.clean,
+        onefile=args.onefile,
+        name=args.name,
+        version=args.version,
+        portable=args.portable,
+    )

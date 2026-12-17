@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 import sys
 
 from PySide6.QtWidgets import QApplication
@@ -17,8 +19,30 @@ setup_logging(config)
 logger = get_logger("xinoobie.main")
 
 
-def main():
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--version", action="store_true", help="Print app version and exit.")
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help="Initialize Qt window and screens, print status JSON, and exit 0.",
+    )
+    parser.add_argument(
+        "--smoke-test-out",
+        default="",
+        help="Optional file path to write smoke-test JSON (useful for --windowed builds).",
+    )
+    args, _unknown = parser.parse_known_args(argv if argv is not None else sys.argv[1:])
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
     """Application entry point."""
+    cli = _parse_args(argv)
+    if cli.version:
+        print(f"{config.app_name} {config.app_version}")
+        return 0
+
     # Auto-update: check/stage a newer build if a manifest URL is configured.
     # Inert (instant) when no URL is set; never blocks or raises offline.
     try:
@@ -37,6 +61,32 @@ def main():
 
     # Create and show main window
     window = MainApplicationWindow()
+
+    if cli.smoke_test:
+        screens_loaded = len(getattr(window, "screens", {}))
+        summary = {
+            "status": "ok",
+            "app_name": config.app_name,
+            "app_version": config.app_version,
+            "frozen": bool(getattr(sys, "frozen", False)),
+            "screens_loaded": screens_loaded,
+        }
+        payload_text = json.dumps(summary)
+        if cli.smoke_test_out:
+            from pathlib import Path
+
+            out_path = Path(cli.smoke_test_out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(payload_text, encoding="utf-8")
+        try:
+            print(payload_text, flush=True)
+        except Exception:
+            pass
+        logger.info("Smoke test passed: %s", summary)
+        window.close()
+        app.quit()
+        return 0
+
     window.show()
 
     # Set up exception handling
