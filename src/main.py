@@ -86,6 +86,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if not cli.smoke_test:
         _start_embedded_api_server()
+        try:
+            import atexit
+            import os
+            from storage_engine.tunnel import CloudflareTunnelManager
+
+            if (
+                os.environ.get("DISABLE_PUBLIC_TUNNEL", "") != "1"
+                and config.delivery_settings.get("public_tunnel", True)
+            ):
+                tunnel = CloudflareTunnelManager(local_url="http://127.0.0.1:8000")
+                if tunnel.start():
+                    atexit.register(tunnel.stop)
+        except Exception as exc:
+            logger.warning("Optional public tunnel skipped: %s", exc)
 
     # Auto-update: check/stage a newer build if a manifest URL is configured.
     # Inert (instant) when no URL is set; never blocks or raises offline.

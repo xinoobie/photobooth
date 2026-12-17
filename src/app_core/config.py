@@ -261,7 +261,27 @@ class Config:
 
     @property
     def qr_delivery_base_url(self) -> str:
-        """Phone-reachable gallery URL: honors explicit non-local URL, else substitutes LAN IP."""
+        """Phone-reachable gallery URL.
+
+        Priority:
+          1. Explicit non-local ``DELIVERY_BASE_URL`` env var (e.g. custom domain)
+          2. Active Cloudflare Tunnel URL stored in ``<data_dir>/public_url.txt``
+          3. Explicit non-local ``delivery.base_url`` in config.json
+          4. Auto-detected Wi-Fi LAN IPv4 (``http://192.168.x.x:8000``)
+        """
+        env_url = (os.environ.get("DELIVERY_BASE_URL") or "").strip().rstrip("/")
+        if env_url and "://127.0.0.1" not in env_url and "://localhost" not in env_url:
+            return env_url
+
+        tunnel_file = self.data_dir / "public_url.txt"
+        if tunnel_file.is_file():
+            try:
+                pub = tunnel_file.read_text(encoding="utf-8").strip().rstrip("/")
+                if pub.startswith(("https://", "http://")):
+                    return pub
+            except OSError:
+                pass
+
         base = self.delivery_base_url
         if "://127.0.0.1" in base or "://localhost" in base:
             lan_ip = self.detect_lan_ip()

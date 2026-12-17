@@ -126,9 +126,12 @@ class QRCodeDownloadScreen(BaseScreen):
             self._qr.set_data(self._gallery_url)
             self._strip.set_pixmap(self.result_pixmap(420))
             code_part = f"Kode: {gallery.share_code}  ·  " if gallery.share_code else ""
+            if qr_base.startswith("https://"):
+                net_hint = "Bisa discan dari HP mana saja (4G/5G / Wi-Fi)"
+            else:
+                net_hint = f"Pastikan HP di Wi-Fi yang sama ({qr_base})"
             self._note.setText(
-                f"{code_part}Berlaku {self.EXPIRES_DAYS} hari\n"
-                f"Pastikan HP terhubung Wi-Fi yang sama ({qr_base})"
+                f"{code_part}Berlaku {self.EXPIRES_DAYS} hari\n{net_hint}"
             )
         except Exception as exc:
             # Never crash/exit the kiosk after printing finishes.
