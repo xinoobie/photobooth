@@ -155,7 +155,10 @@ async def lifespan(app_: FastAPI):
     await db.init_db(create_tables=True)
     await seed_auth()
     logger.info("API DB initialised: %s", db.engine.url)
-    yield
+    try:
+        yield
+    finally:
+        await db.close()
 
 
 app.router.lifespan_context = lifespan

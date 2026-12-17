@@ -163,11 +163,14 @@ async def create_backup(
     actor: dict = Depends(require_admin),
     session: AsyncSession = Depends(_session),
 ):
-    info = await asyncio.to_thread(
-        BackupManager().create_backup,
-        label=payload.label,
-        include_photos=payload.include_photos,
-    )
+    try:
+        info = await asyncio.to_thread(
+            BackupManager().create_backup,
+            label=payload.label,
+            include_photos=payload.include_photos,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     await record_audit(
         session,
         action="system.backup_created",
@@ -196,6 +199,8 @@ async def restore_backup(
         result = await asyncio.to_thread(BackupManager().restore_backup, name)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     await record_audit(
         session,
         action="system.backup_restored",

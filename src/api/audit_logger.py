@@ -19,6 +19,8 @@ _REDACTED_KEYS = frozenset(
         "pin",
         "pin_hash",
         "token",
+        "access_token",
+        "refresh_token",
         "secret",
         "authorization",
         "api_key",

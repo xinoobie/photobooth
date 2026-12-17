@@ -8,7 +8,9 @@ according to a keep-count policy so disk usage stays bounded.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -23,14 +25,29 @@ from app_core.utils import ensure_dir
 
 logger = get_logger("xinoobie.storage_engine.backup")
 
+_SAFE_LABEL_RE = re.compile(r"^[A-Za-z0-9_-]{0,64}$")
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
 
 class BackupManager:
-    def __init__(self, backup_dir: Optional[str] = None, keep: int = 10):
+    def __init__(
+        self,
+        backup_dir: Optional[str] = None,
+        keep: int = 10,
+        data_dir: Optional[str] = None,
+    ):
         config = Config.instance()
-        self.backup_dir = Path(backup_dir or config.backup_dir)
+        self.backup_dir = Path(backup_dir or config.backup_dir).resolve()
         ensure_dir(self.backup_dir)
         self.keep = keep
-        self.data_dir = Path(config.data_dir)
+        self.data_dir = Path(data_dir or config.data_dir).resolve()
 
     def _snapshot_db(self, src: Path, dest: Path) -> bool:
         """Consistent online copy of a SQLite file using the backup API."""
@@ -48,9 +65,16 @@ class BackupManager:
         return True
 
     def create_backup(self, label: str = "", include_photos: bool = True) -> dict:
+        clean_label = (label or "").strip()
+        if not _SAFE_LABEL_RE.match(clean_label):
+            raise ValueError(
+                "Invalid backup label: only letters, digits, '-' and '_' (max 64 chars) are allowed"
+            )
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        name = f"backup-{stamp}{('-' + label) if label else ''}.zip"
-        path = self.backup_dir / name
+        name = f"backup-{stamp}{('-' + clean_label) if clean_label else ''}.zip"
+        path = (self.backup_dir / name).resolve()
+        if not path.is_relative_to(self.backup_dir):
+            raise ValueError("Resolved backup path escapes backup directory")
         tmp = Path(tempfile.mkdtemp(prefix="xinoobie-backup-"))
         try:
             # Consistent DB snapshots.
@@ -74,6 +98,7 @@ class BackupManager:
                                 zf.write(fp, arcname=str(fp.relative_to(self.data_dir)))
             info = {"name": name, "path": str(path),
                     "size_bytes": path.stat().st_size,
+                    "sha256": _file_sha256(path),
                     "created_at": datetime.now(timezone.utc).isoformat()}
             logger.info("Backup created: %s (%d bytes)", name, info["size_bytes"])
             self.prune()
@@ -88,18 +113,29 @@ class BackupManager:
             out.append({
                 "name": p.name,
                 "size_bytes": st.st_size,
+                "sha256": _file_sha256(p),
                 "created_at": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(),
             })
         return out
 
     def restore_backup(self, name: str) -> dict:
-        path = self.backup_dir / name
-        if not path.exists() or path.parent != self.backup_dir:
+        if not name or "/" in name or "\\" in name or ".." in name:
             raise FileNotFoundError(f"Backup not found: {name}")
-        tmp = Path(tempfile.mkdtemp(prefix="xinoobie-restore-"))
+        path = (self.backup_dir / name).resolve()
+        if not path.is_relative_to(self.backup_dir) or not path.exists():
+            raise FileNotFoundError(f"Backup not found: {name}")
+        tmp = Path(tempfile.mkdtemp(prefix="xinoobie-restore-")).resolve()
         restored = []
         try:
             with zipfile.ZipFile(path) as zf:
+                # Guard against Zip-Slip path traversal before extracting any member.
+                for member in zf.infolist():
+                    member_path = Path(member.filename)
+                    if member_path.is_absolute():
+                        raise ValueError(f"Unsafe archive entry: {member.filename}")
+                    dest_path = (tmp / member_path).resolve()
+                    if not dest_path.is_relative_to(tmp):
+                        raise ValueError(f"Unsafe archive entry: {member.filename}")
                 zf.extractall(tmp)
             # Restore databases via the backup API (into the live files).
             for db_name in ("xinoobie.db", "delivery.db"):
