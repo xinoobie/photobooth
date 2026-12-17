@@ -13,6 +13,7 @@ Persistence to the SQLAlchemy ORM layer is the admin/API module's concern.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 import threading
 import time
@@ -30,6 +31,21 @@ from .preview import generate_preview
 
 config = Config.instance()
 logger = get_logger("xinoobie.printing_engine")
+
+
+class PrintQuotaExceededError(ValueError):
+    """Raised when a print request exceeds the session's purchased print quota."""
+
+    def __init__(self, session_id: str, used: int, requested: int, quota: int) -> None:
+        super().__init__(
+            f"Print quota exceeded for session {session_id} "
+            f"(used={used}, requested={requested}, quota={quota})"
+        )
+        self.code = "PRINT_QUOTA_EXCEEDED"
+        self.session_id = session_id
+        self.used = used
+        self.requested = requested
+        self.quota = quota
 
 
 class PrintManager:
@@ -113,22 +129,34 @@ class PrintManager:
         resolution: int = 600,
         printer_name: Optional[str] = None,
         max_attempts: int = 3,
+        print_quota: Optional[int] = None,
     ) -> PrintJob:
-        """Create a job, put it in the queue, and make sure the worker runs."""
-        if self._default_backend is None:
-            self._ensure_backend()
-        job = PrintJob(
-            job_id=str(uuid.uuid4()),
-            session_id=session_id,
-            photo_path=photo_path,
-            quantity=quantity,
-            paper_size=paper_size,
-            resolution=resolution,
-            max_attempts=max_attempts,
-        )
+        """Create a job, enforce optional print quota, enqueue, and start worker."""
+        if quantity < 1:
+            raise ValueError("Print quantity must be >= 1")
         with self._lock:
+            if print_quota is not None:
+                used = self.history.session_printed_quantity(session_id)
+                if used + quantity > print_quota:
+                    raise PrintQuotaExceededError(
+                        session_id=session_id,
+                        used=used,
+                        requested=quantity,
+                        quota=print_quota,
+                    )
+            if self._default_backend is None:
+                self._ensure_backend()
+            job = PrintJob(
+                job_id=str(uuid.uuid4()),
+                session_id=session_id,
+                photo_path=photo_path,
+                quantity=quantity,
+                paper_size=paper_size,
+                resolution=resolution,
+                max_attempts=max_attempts,
+            )
             self._jobs[job.job_id] = job
-        self.history.record(job)
+            self.history.record(job)
         if not self._queue.enqueue(job):
             job.mark_failed("print queue is full")
             self.history.record(job)
@@ -136,6 +164,57 @@ class PrintManager:
         self._ensure_worker()
         logger.info("Print job added id=%s session=%s photo=%s", job.job_id, session_id, photo_path)
         return job
+
+    def recover_unfinished_jobs(self) -> list[PrintJob]:
+        """Reload unfinished persisted jobs after an application restart/crash."""
+        recovered: list[PrintJob] = []
+        rows = self.history.unfinished_jobs()
+        if not rows:
+            return recovered
+
+        for rec in rows:
+            job_id = rec["job_id"]
+            with self._lock:
+                if job_id in self._jobs:
+                    continue
+            created_at = datetime.now(timezone.utc)
+            if rec.get("created_at"):
+                try:
+                    created_at = datetime.fromisoformat(rec["created_at"])
+                except ValueError:
+                    pass
+            job = PrintJob(
+                job_id=job_id,
+                session_id=rec.get("session_id", ""),
+                photo_path=rec.get("photo_path", ""),
+                quantity=int(rec.get("quantity", 1) or 1),
+                paper_size=rec.get("paper_size", PaperSize.A6),
+                resolution=int(rec.get("resolution", 600) or 600),
+                status=PrintStatus.PENDING,
+                attempts=int(rec.get("attempts", 0) or 0),
+                max_attempts=int(rec.get("max_attempts", 3) or 3),
+                created_at=created_at,
+            )
+            if job.attempts >= job.max_attempts:
+                job.mark_failed("interrupted_on_restart_attempts_exhausted")
+                with self._lock:
+                    self._jobs[job.job_id] = job
+                self.history.record(job)
+                continue
+
+            with self._lock:
+                self._jobs[job.job_id] = job
+            self.history.record(job)
+            if self._queue.enqueue(job):
+                recovered.append(job)
+            else:
+                job.mark_failed("print queue is full during recovery")
+                self.history.record(job)
+
+        if recovered:
+            self._ensure_worker()
+            logger.info("Recovered %d unfinished print job(s) from history", len(recovered))
+        return recovered
 
     def get_job(self, job_id: str) -> Optional[PrintJob]:
         with self._lock:
@@ -336,5 +415,6 @@ def get_print_manager() -> PrintManager:
     global _print_manager
     if _print_manager is None:
         _print_manager = PrintManager()
+        _print_manager.recover_unfinished_jobs()
         _print_manager.process_queue()
     return _print_manager

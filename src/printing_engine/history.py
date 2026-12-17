@@ -117,3 +117,22 @@ class PrintHistoryStore:
             stats.setdefault(s, 0)
         stats["total"] = sum(stats.values())
         return stats
+
+    def unfinished_jobs(self) -> list[dict]:
+        """Return jobs left in pending/printing state (e.g. after crash/restart)."""
+        with self._lock, self._connect() as con:
+            rows = con.execute(
+                "SELECT * FROM print_jobs WHERE status IN ('pending', 'printing') "
+                "ORDER BY created_at ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def session_printed_quantity(self, session_id: str) -> int:
+        """Total copy quantity consumed (pending, printing, or completed) for a session."""
+        with self._lock, self._connect() as con:
+            row = con.execute(
+                "SELECT COALESCE(SUM(quantity), 0) AS used FROM print_jobs "
+                "WHERE session_id=? AND status IN ('pending', 'printing', 'completed')",
+                (session_id,),
+            ).fetchone()
+        return int(row["used"]) if row else 0
