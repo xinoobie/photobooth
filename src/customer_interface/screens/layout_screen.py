@@ -82,4 +82,8 @@ class LayoutScreen(BaseScreen):
         mw = self.main_window()
         if mw is not None:
             mw.selected_layout = self._selected_layout
-        self.go("frame")
+            if getattr(mw, "payment_verified", False):
+                self.go("frame")
+                return
+        # Master Prompt §5: Payment MUST complete before photo capture.
+        self.go("payment")

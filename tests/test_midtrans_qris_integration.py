@@ -345,14 +345,15 @@ class TestPaymentScreenMidtransAutoPolling:
         app_qt.processEvents()
         assert navigated == []
 
-        # Customer completes QRIS payment in DANA/GoPay -> auto-polling advances!
+        # Customer completes QRIS payment in DANA/GoPay -> auto-polling unlocks frame/capture!
         poll_state["status"] = "settlement"
         deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and "printing" not in navigated:
+        while time.monotonic() < deadline and "frame" not in navigated:
             app_qt.processEvents()
             time.sleep(0.03)
 
-        assert "printing" in navigated
+        assert "frame" in navigated
+        assert host.payment_verified is True
         assert screen._settled is True
         assert not screen._poll_timer.isActive()
         screen.close()

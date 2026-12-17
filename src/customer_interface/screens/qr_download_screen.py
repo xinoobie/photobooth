@@ -88,41 +88,57 @@ class QRCodeDownloadScreen(BaseScreen):
         mw = self.main_window()
         session_id = getattr(mw, "session_id", None) or "S-UNKNOWN"
 
-        # 1) Persist the finished card to storage.
-        photo_path = self._save_final_card(mw, session_id)
-
-        # 2) Digital gallery + QR code (real URL, created on the qr engine).
-        qr = QRManager()
-        gallery = qr.create_gallery(
-            session_id=session_id,
-            creator_id="booth_operator",
-            title=f"Session {session_id}",
-            photo_paths=[photo_path],
-            days_to_expire=self.EXPIRES_DAYS,
-            is_public=False,
-        )
-        gallery_url = qr.generate_gallery_url(session_id)
-
-        # 3) Queue the finished card for cloud delivery (offline-safe). The
-        #    upload is attempted immediately but never blocks the customer:
-        #    if the network/cloud is unavailable it stays persisted in the
-        #    queue and is retried automatically later.
         try:
-            from storage_engine.upload_queue import UploadQueue
-            queue = UploadQueue()
-            queue.enqueue(session_id, gallery.gallery_id, photo_path)
-            queue.process_pending()
-        except Exception as exc:  # delivery must never break the session
-            self.logger.warning("Cloud delivery enqueue failed: %s", exc)
+            # 1) Persist the finished card to storage.
+            photo_path = self._save_final_card(mw, session_id)
 
-        qrcode_path = os.path.join(config.data_dir, "qrcode", f"gallery_{session_id}.png")
-        qr_path = qr.generate_qr_code(gallery_url, file_path=qrcode_path)
+            # 2) Digital gallery + QR code (real signed mobile web gallery URL).
+            qr = QRManager()
+            gallery = qr.create_gallery(
+                session_id=session_id,
+                creator_id="booth_operator",
+                title=f"Session {session_id}",
+                photo_paths=[photo_path],
+                days_to_expire=self.EXPIRES_DAYS,
+                is_public=False,
+            )
+            from qr_engine import security as qr_security
 
-        self._gallery_url = gallery_url
-        self._qr_png_path = qr_path
-        self._qr.set_data(self._gallery_url)
-        self._strip.set_pixmap(self.result_pixmap(420))
-        self._note.setText(f"Link berlaku selama {self.EXPIRES_DAYS} hari")
+            token = qr_security.issue_token(gallery.gallery_id)
+            gallery_url = f"{config.delivery_base_url}/g/{gallery.gallery_id}?token={token}"
+
+            # 3) Queue the finished card for cloud delivery (offline-safe).
+            try:
+                from storage_engine.upload_queue import UploadQueue
+
+                queue = UploadQueue()
+                queue.enqueue(session_id, gallery.gallery_id, photo_path)
+                queue.process_pending()
+            except Exception as exc:  # delivery must never break the session
+                self.logger.warning("Cloud delivery enqueue failed: %s", exc)
+
+            qrcode_path = os.path.join(config.data_dir, "qrcode", f"gallery_{session_id}.png")
+            qr_path = qr.generate_qr_code(gallery_url, file_path=qrcode_path)
+
+            self._gallery_url = gallery_url
+            self._qr_png_path = qr_path
+            self._qr.set_data(self._gallery_url)
+            self._strip.set_pixmap(self.result_pixmap(420))
+            code_part = f"Kode: {gallery.share_code}  ·  " if gallery.share_code else ""
+            self._note.setText(f"{code_part}Link berlaku selama {self.EXPIRES_DAYS} hari")
+        except Exception as exc:
+            # Never crash/exit the kiosk after printing finishes.
+            self.logger.exception("QR gallery setup failed for session %s: %s", session_id, exc)
+            fallback_url = f"{config.delivery_base_url}/api/gallery/session/{session_id}"
+            self._gallery_url = fallback_url
+            self._qr.set_data(fallback_url)
+            try:
+                self._strip.set_pixmap(self.result_pixmap(420))
+            except Exception:
+                pass
+            self._note.setText(
+                f"Foto sudah tersimpan lokal ({session_id}). Silakan hubungi operator jika QR gagal dimuat."
+            )
 
     def _save_final_card(self, mw, session_id: str) -> str:
         """Render the finished card and place it in storage, returning its path."""

@@ -45,7 +45,7 @@ class FinalPreviewScreen(BaseScreen):
         right.addSpacing(14)
         edit = Button("Edit", "ghost", icon="sliders", min_width=380)
         edit.clicked.connect(self._on_edit)
-        pay = Button("Bayar", "primary", icon_right="arrow-right", min_width=380, height=84, font_size=28)
+        pay = Button("Cetak Foto", "primary", icon_right="arrow-right", min_width=380, height=84, font_size=28)
         pay.clicked.connect(self._on_payment)
         right.addWidget(edit, alignment=Qt.AlignLeft)
         right.addWidget(pay, alignment=Qt.AlignLeft)
@@ -66,4 +66,8 @@ class FinalPreviewScreen(BaseScreen):
         self.go("photo_editor")
 
     def _on_payment(self):
-        self.go("payment")
+        mw = self.main_window()
+        if mw is not None and not getattr(mw, "payment_verified", False):
+            self.go("payment")
+            return
+        self.go("printing")

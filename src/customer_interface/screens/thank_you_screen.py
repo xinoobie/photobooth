@@ -64,6 +64,10 @@ class ThankYouScreen(BaseScreen):
             mw.session_id = generate_session_id("S")
             for attr in ("selected_photos", "captured_photos", "final_edits"):
                 setattr(mw, attr, None)   # nothing from the last customer carries over
+            mw.payment_verified = False
+            mw.payment_transaction_id = None
+            mw._retake_index = None
+            mw._retakes_used = 0
             logger.info("New session started: %s", mw.session_id)
         self.go("start")
 

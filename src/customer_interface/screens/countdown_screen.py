@@ -97,12 +97,16 @@ class CountdownScreen(BaseScreen):
         lay.addLayout(body, 1)
 
     def showEvent(self, event):
-        """Every visit starts a fresh multi-pose sequence (or single retake)."""
+        """Every visit starts a fresh multi-pose sequence (only after payment)."""
         super().showEvent(event)
         self._countdown_timer.stop()
         self._pause_timer.stop()
 
         mw = self.main_window()
+        if mw is not None and not getattr(mw, "payment_verified", False):
+            self.logger.warning("Unpaid session reached countdown; redirecting to payment")
+            QTimer.singleShot(0, lambda: self.go("payment"))
+            return
         pkg = getattr(mw, "package", None) or {}
         self._retake_index = getattr(mw, "_retake_index", None) if mw is not None else None
         if self._retake_index is not None:

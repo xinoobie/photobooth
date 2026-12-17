@@ -114,7 +114,7 @@ class PaymentScreen(BaseScreen):
         lay.addLayout(body, 1)
 
         self._group = OptionGroup(cards, self._on_method_changed)
-        self.add_footer(lay, self._on_pay, "Continue", on_back=self.nav("final_preview"))
+        self.add_footer(lay, self._on_pay, "Bayar & Lanjut", on_back=self.nav("layout"))
         self._group.select(1)
 
     def showEvent(self, event):
@@ -261,7 +261,8 @@ class PaymentScreen(BaseScreen):
     def _finalize_local_payment(self, amount: float, *, method_id: str):
         self._amount = amount
         pm = PaymentManager()
-        session_id = getattr(self.main_window(), "session_id", "S-UNKNOWN")
+        mw = self.main_window()
+        session_id = getattr(mw, "session_id", "S-UNKNOWN")
         txn = pm.create_transaction(
             session_id=session_id,
             package_name=(self._package or {}).get("name", "Default"),
@@ -269,8 +270,12 @@ class PaymentScreen(BaseScreen):
             payment_method=method_id,
         )
         pm.verify_payment(txn.id, self._amount)
+        if mw is not None:
+            mw.payment_verified = True
+            mw.payment_transaction_id = txn.id
         self.logger.info("Payment recorded: %s (status=%s)", txn.id, txn.status)
-        self.go("printing")
+        # Paid session proceeds to frame/filter & camera capture.
+        self.go("frame")
 
     def _on_pay(self):
         """Handle payment confirmation / manual retry for live QRIS."""

@@ -153,13 +153,23 @@ class LivePreviewScreen(BaseScreen):
         )
 
     def _on_start_session(self):
-        self.logger.info("Start session triggered: %s", getattr(self.main_window(), "session_id", "S-UNKNOWN"))
+        mw = self.main_window()
+        if mw is not None and not getattr(mw, "payment_verified", False):
+            self.logger.warning("Blocked capture before payment; redirecting to payment")
+            self.go("payment")
+            return
+        self.logger.info("Start session triggered: %s", getattr(mw, "session_id", "S-UNKNOWN"))
         self.go("countdown")
 
     # ---- camera lifecycle ------------------------------------------------------
     def showEvent(self, event):
-        """Screen shown: make sure a camera is open and start rendering."""
+        """Screen shown: enforce payment gate, then open camera and start rendering."""
         super().showEvent(event)
+        mw = self.main_window()
+        if mw is not None and not getattr(mw, "payment_verified", False):
+            self.logger.warning("Unpaid session reached live_preview; redirecting to payment")
+            QTimer.singleShot(0, lambda: self.go("payment"))
+            return
         self._start_camera()
 
     def hideEvent(self, event):

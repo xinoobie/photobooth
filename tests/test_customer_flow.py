@@ -71,7 +71,19 @@ def test_full_session_flow(app, window):
     assert where(w) == "layout" and w.package["name"] == "Premium"
 
     S["layout"]._on_next()
-    assert where(w) == "frame" and w.selected_layout
+    assert where(w) == "payment" and w.selected_layout
+
+    # Hard payment gate: cannot enter live_preview or countdown before paying!
+    w.show_screen("live_preview")
+    pump(app, 0.05)
+    assert where(w) == "payment"
+    w.show_screen("countdown")
+    pump(app, 0.05)
+    assert where(w) == "payment"
+
+    # Pay first -> unlocks frame/filter/capture journey!
+    S["payment"]._on_pay()
+    assert where(w) == "frame" and w.payment_verified is True
 
     S["frame"]._group.select(2)
     S["frame"]._on_next()
@@ -133,8 +145,6 @@ def test_full_session_flow(app, window):
     assert abs(w.final_edits["edits"]["brightness"] - 1.2) < 1e-6
 
     S["final_preview"]._on_payment()
-    assert where(w) == "payment"
-    S["payment"]._on_pay()
     assert where(w) == "printing"
 
     deadline = time.monotonic() + 8
@@ -149,10 +159,12 @@ def test_full_session_flow(app, window):
     S["thank_you"]._on_new_session()
     assert where(w) == "start"
     assert w.session_id != old_session and w.selected_photos is None
+    assert w.payment_verified is False
 
 
 def test_countdown_restarts_each_visit(app, window):
     w, S = window, window.screens
+    w.payment_verified = True
     w.show_screen("countdown")
     S["countdown"]._countdown_tick()
     assert S["countdown"]._countdown_value == 2

@@ -62,6 +62,8 @@ class MainApplicationWindow(QMainWindow):
         self.session_id = None
         self.package = None
         self.entitlement = None
+        self.payment_verified = False
+        self.payment_transaction_id = None
         self.capture_workflow = None
         self.operating_mode = OperatingMode.CUSTOMER
         self.staff_controller = StaffAssistController()
@@ -174,6 +176,8 @@ class MainApplicationWindow(QMainWindow):
         self.session_id = None
         self.package = None
         self.entitlement = None
+        self.payment_verified = False
+        self.payment_transaction_id = None
         self.capture_workflow = None
         self.captured_photos = []
         self.selected_photos = None
