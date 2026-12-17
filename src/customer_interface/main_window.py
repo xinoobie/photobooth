@@ -175,8 +175,11 @@ class MainApplicationWindow(QMainWindow):
         self.package = None
         self.entitlement = None
         self.capture_workflow = None
+        self.captured_photos = []
+        self.selected_photos = None
         self._retake_session_id = None
         self._retakes_used = 0
+        self._retake_index = None
         self.show_screen("welcome")
 
     def show_screen(self, screen_name: str):

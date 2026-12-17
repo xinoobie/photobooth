@@ -83,8 +83,11 @@ def test_full_session_flow(app, window):
 
     S["instructions"]._on_next()
     assert where(w) == "live_preview"
-    pump(app, 2.5)                                       # mock camera connects, frames render
     lp = S["live_preview"]
+    conn_deadline = time.monotonic() + 8.0
+    while lp._state != "connected" and time.monotonic() < conn_deadline:
+        pump(app, 0.1)
+    pump(app, 0.3)                                       # let at least one live frame render
     assert lp._state == "connected"
     assert lp._preview_label.pixmap() is not None and not lp._preview_label.pixmap().isNull()
 
@@ -95,8 +98,22 @@ def test_full_session_flow(app, window):
     for _ in range(3):
         cd._countdown_tick()
     assert where(w) == "capture"
+    assert len(getattr(w, "captured_photos", [])) == 4
+    assert all(os.path.exists(p) for p in w.captured_photos)
 
-    S["capture"]._on_continue()
+    # Verify RetakeScreen renders crisp portrait cards (not squished skinny strips)
+    S["capture"]._on_retake()
+    assert where(w) == "retake"
+    pump(app, 0.05)
+    from customer_interface.widgets import PhotoTile
+    retake_tiles = S["retake"].findChildren(PhotoTile)
+    assert len(retake_tiles) == 4
+    for tile in retake_tiles:
+        assert tile.width() >= 200 and tile.height() >= 260
+        ratio = tile.height() / max(1, tile.width())
+        assert 1.1 <= ratio <= 1.5
+
+    S["retake"]._on_next()
     assert where(w) == "photo_selection"
     ps = S["photo_selection"]
     for i in range(4):

@@ -56,16 +56,27 @@ class CaptureScreen(BaseScreen):
                     item.widget().deleteLater()
         mw = self.main_window()
         count = int((getattr(mw, "package", None) or {}).get("photo_count", 2))
+        real_photos = list(getattr(mw, "captured_photos", None) or [])
         imgs = self.photos(count)
         self._captured_photos = imgs
-        self._title_holder.addWidget(title_block("Foto Berhasil!", f"{len(imgs)} foto sudah diambil"))
+        if real_photos:
+            self._title_holder.addWidget(
+                title_block("Foto Berhasil!", f"{len(imgs)} foto sudah diambil")
+            )
+        else:
+            self._title_holder.addWidget(
+                title_block(
+                    "Mode Demo — Kamera Belum Terhubung",
+                    "Menampilkan contoh foto. Hubungkan kamera untuk hasil foto asli.",
+                )
+            )
+        tile_w, tile_h = (220, 290) if len(imgs) >= 4 else (270, 350)
         self._row.addStretch(1)
         for im in imgs:
             tile = PhotoTile(im, radius=26)
             tile.setCursor(Qt.ArrowCursor)
-            tile.setMinimumSize(150, 190)
-            tile.setMaximumSize(340, 425)
-            self._row.addWidget(tile)
+            tile.setFixedSize(tile_w, tile_h)
+            self._row.addWidget(tile, alignment=Qt.AlignVCenter)
         self._row.addStretch(1)
 
     def _on_retake(self):

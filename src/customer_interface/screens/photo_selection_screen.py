@@ -61,7 +61,9 @@ class PhotoSelectionScreen(BaseScreen):
         super().showEvent(event)
         mw = self.main_window()
         self._slots = int((getattr(mw, "package", None) or {}).get("photo_count", 2))
-        self._photos = self.photos(4)
+        real_photos = list(getattr(mw, "captured_photos", None) or [])
+        self._demo_mode = len(real_photos) == 0
+        self._photos = self.photos(max(self._slots, len(real_photos)))
         self._slots = max(1, min(self._slots, len(self._photos)))
         self._selected = []
         self._build_grid()
@@ -92,7 +94,8 @@ class PhotoSelectionScreen(BaseScreen):
     def _refresh(self):
         for n, tile in enumerate(self._tiles):
             tile.set_order(self._selected.index(n) + 1 if n in self._selected else 0)
-        self._hint.setText(f"Pilih {self._slots} foto  ({len(self._selected)}/{self._slots})")
+        prefix = "Mode Demo (Kamera belum terhubung)\n" if getattr(self, "_demo_mode", False) else ""
+        self._hint.setText(f"{prefix}Pilih {self._slots} foto  ({len(self._selected)}/{self._slots})")
         while self._slots_row.count():
             item = self._slots_row.takeAt(0)
             if item.widget():
