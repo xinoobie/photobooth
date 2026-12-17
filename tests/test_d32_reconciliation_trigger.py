@@ -121,19 +121,21 @@ def _counts(test_db):
 
 
 def _track_dispatch(monkeypatch, calls):
-    for name in (
-        "_apply_success_event",
-        "_apply_expired_event",
-        "_apply_cancelled_event",
-        "_apply_failed_event",
-    ):
-        original = getattr(payment_module, name)
+    import payment_engine.lifecycle as lifecycle_module
 
-        async def wrapper(*args, _original=original, _name=name, **kwargs):
+    for legacy_name, domain_name in (
+        ("_apply_success_event", "apply_success_event"),
+        ("_apply_expired_event", "apply_expired_event"),
+        ("_apply_cancelled_event", "apply_cancelled_event"),
+        ("_apply_failed_event", "apply_failed_event"),
+    ):
+        original = getattr(lifecycle_module, domain_name)
+
+        async def wrapper(*args, _original=original, _name=legacy_name, **kwargs):
             calls.append(_name)
             return await _original(*args, **kwargs)
 
-        monkeypatch.setattr(payment_module, name, wrapper)
+        monkeypatch.setattr(lifecycle_module, domain_name, wrapper)
 
 
 class TestAuthorization:

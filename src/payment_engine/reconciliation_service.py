@@ -158,7 +158,7 @@ async def _audit(
     retryable: bool,
     commit: bool = True,
 ) -> Optional[int]:
-    from api.payment_reconciliation import append_reconciliation_audit
+    from payment_engine.reconciliation_audit import append_reconciliation_audit
 
     result = await append_reconciliation_audit(
         session,
@@ -190,11 +190,11 @@ async def _apply_effect(
     order_ref: str,
 ) -> None:
     """Call the existing D1/D2 lifecycle handler exactly once, commit=False."""
-    from api.payment import (
-        _apply_cancelled_event,
-        _apply_expired_event,
-        _apply_failed_event,
-        _apply_success_event,
+    from payment_engine.lifecycle import (
+        apply_cancelled_event,
+        apply_expired_event,
+        apply_failed_event,
+        apply_success_event,
     )
 
     event = PaymentEvent(
@@ -204,10 +204,10 @@ async def _apply_effect(
         signature_valid=False,
     )
     handlers = {
-        ReconciliationPolicyDecision.TO_PAID: _apply_success_event,
-        ReconciliationPolicyDecision.TO_EXPIRED: _apply_expired_event,
-        ReconciliationPolicyDecision.TO_CANCELLED: _apply_cancelled_event,
-        ReconciliationPolicyDecision.TO_FAILED: _apply_failed_event,
+        ReconciliationPolicyDecision.TO_PAID: apply_success_event,
+        ReconciliationPolicyDecision.TO_EXPIRED: apply_expired_event,
+        ReconciliationPolicyDecision.TO_CANCELLED: apply_cancelled_event,
+        ReconciliationPolicyDecision.TO_FAILED: apply_failed_event,
     }
     await handlers[decision](txn, session, event, commit=False)
 
@@ -399,7 +399,9 @@ async def reconcile_provider_state(
             pass
         # The winner audit was rolled back with the claim transaction. Clear
         # its in-process attempt key so the conflict audit can be appended.
-        from api.payment_reconciliation import reset_reconciliation_audit_idempotency
+        from payment_engine.reconciliation_audit import (
+            reset_reconciliation_audit_idempotency,
+        )
         reset_reconciliation_audit_idempotency()
         audit_id = await _audit(
             session, status_after=status_before,

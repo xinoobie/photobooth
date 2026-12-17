@@ -74,15 +74,9 @@ FORBIDDEN_EXTERNAL_IMPORTS: dict[Layer, frozenset[str]] = {
 }
 
 # Explicit, grandfathered module-level exceptions tracked in
-# docs/phase1-traceability-matrix.md. Format: (relative_module_path, target_pkg).
-# These must shrink to empty as Phases 4, 5, 9, and 11 close out.
-TRACKED_LEGACY_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset(
-    {
-        # Phase 5: extract reconciliation audit sink out of api.* into payment_engine
-        ("payment_engine/reconciliation_claim.py", "api"),
-        ("payment_engine/reconciliation_service.py", "api"),
-    }
-)
+# docs/phase1-traceability-matrix.md. All legacy cross-layer exceptions were
+# closed across Phases 4 and 5 (now empty — zero unapproved crossings).
+TRACKED_LEGACY_EXCEPTIONS: frozenset[tuple[str, str]] = frozenset()
 
 # Forbidden specific package edges (prevents regressions of resolved cycles).
 FORBIDDEN_PACKAGE_EDGES: frozenset[tuple[str, str]] = frozenset(

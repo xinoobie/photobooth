@@ -144,19 +144,21 @@ def _call(audit_db, provider, **overrides):
 
 
 def _track_dispatch(monkeypatch, calls):
-    for name in (
-        "_apply_success_event",
-        "_apply_expired_event",
-        "_apply_cancelled_event",
-        "_apply_failed_event",
-    ):
-        original = getattr(payment_module, name)
+    import payment_engine.lifecycle as lifecycle_module
 
-        async def wrapper(*args, _original=original, _name=name, **kwargs):
+    for legacy_name, domain_name in (
+        ("_apply_success_event", "apply_success_event"),
+        ("_apply_expired_event", "apply_expired_event"),
+        ("_apply_cancelled_event", "apply_cancelled_event"),
+        ("_apply_failed_event", "apply_failed_event"),
+    ):
+        original = getattr(lifecycle_module, domain_name)
+
+        async def wrapper(*args, _original=original, _name=legacy_name, **kwargs):
             calls.append(_name)
             return await _original(*args, **kwargs)
 
-        monkeypatch.setattr(payment_module, name, wrapper)
+        monkeypatch.setattr(lifecycle_module, domain_name, wrapper)
 
 
 class TestScenariosOneToFive:
@@ -347,10 +349,12 @@ class TestSafetyInvariants:
         assert provider.calls == [ORDER_REF]
 
     def test_rollback_when_effect_fails(self, audit_db, test_db, monkeypatch):
+        import payment_engine.lifecycle as lifecycle_module
+
         async def boom(*args, **kwargs):
             raise RuntimeError("effect failed")
 
-        monkeypatch.setattr(payment_module, "_apply_success_event", boom)
+        monkeypatch.setattr(lifecycle_module, "apply_success_event", boom)
         outcome = _call(audit_db, _Double("paid"))
         snap = _snapshot(test_db)
         assert outcome.claim_granted is False or outcome.effect_committed is False

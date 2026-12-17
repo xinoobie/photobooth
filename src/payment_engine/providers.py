@@ -176,19 +176,33 @@ class SimulationProvider(PaymentProvider):
 
 class LiveProvider(PaymentProvider):
     """Base for real SDKs (Midtrans / Xendit). Credentials are loaded from
-    environment variables only — never from source or config files."""
+    environment variables dynamically — never from source or config files."""
+
+    is_sandbox: bool = False
 
     def __init__(self, name: str, env_keys: Iterable[str]) -> None:
         self._name = name
         self._env_keys = list(env_keys)
-        self._keys = {k: os.environ.get(k, "") for k in env_keys}
+
+    def _key(self, env_name: str) -> str:
+        return (os.environ.get(env_name, "") or "").strip()
 
     @property
     def is_configured(self) -> bool:
-        return all(bool(v) for v in self._keys.values())
+        return all(bool(self._key(k)) for k in self._env_keys)
 
     def requires_signature(self) -> bool:
         return True
+
+    def _require_ready(self) -> None:
+        if not self.is_configured:
+            raise ProviderNotConfiguredError(
+                f"{self._name} provider is not configured"
+            )
+        if self.is_sandbox and not is_simulation_allowed():
+            raise SimulationNotAllowedError(
+                f"{self._name} sandbox provider requires explicit test mode"
+            )
 
     def icon(self) -> str:
         return self._name
@@ -197,23 +211,44 @@ class LiveProvider(PaymentProvider):
         return self._name
 
 
+_MIDTRANS_STATUS_TO_EVENT: dict[str, str] = {
+    "settlement": "payment.success",
+    "capture": "payment.success",
+    "expire": "payment.expired",
+    "cancel": "payment.cancelled",
+    "deny": "payment.failed",
+    "failure": "payment.failed",
+    "pending": "payment.pending",
+}
+
+_XENDIT_STATUS_TO_EVENT: dict[str, str] = {
+    "paid": "payment.success",
+    "settled": "payment.success",
+    "succeeded": "payment.success",
+    "completed": "payment.success",
+    "expired": "payment.expired",
+    "cancelled": "payment.cancelled",
+    "canceled": "payment.cancelled",
+    "voided": "payment.cancelled",
+    "failed": "payment.failed",
+    "pending": "payment.pending",
+}
+
+
 class MidtransSandboxProvider(LiveProvider):
     """Midtrans Snap (on-site QRIS). Sandbox keys: MIDTRANS_SERVER_KEY,
-    MIDTRANS_CLIENT_KEY."""
+    MIDTRANS_CLIENT_KEY. Operates only in explicit test mode."""
 
     name = "Midtrans (sandbox)"
+    is_sandbox = True
 
     def __init__(self) -> None:
         super().__init__(self.name, ("MIDTRANS_SERVER_KEY", "MIDTRANS_CLIENT_KEY"))
 
     def create_order(self, session_id: str, amount: float, currency: str = "IDR",
                      **kwargs) -> QrisOrder:
-        if not self.is_configured:
-            raise ProviderNotConfiguredError(
-                "MidtransSandbox provider is not configured"
-            )
+        self._require_ready()
         order_id = f"mid-{session_id}-{int(time.time())}"
-        # In a real integration this calls: POST https://api.sandbox.midtrans.com/v2/transactions
         order = QrisOrder(
             order_id=order_id, session_id=session_id, amount=amount,
             currency=currency,
@@ -221,34 +256,87 @@ class MidtransSandboxProvider(LiveProvider):
             expires_at=datetime.now(timezone.utc).replace(year=datetime.now(timezone.utc).year + 1),
             reference=order_id, status="pending",
         )
-        logger.info("Midtrans order placeholder created: %s", order_id)
+        logger.info("Midtrans sandbox order created: %s", order_id)
         return order
 
     def verify_signature(self, payload: bytes, signature: Optional[str]) -> bool:
-        if not signature or not self.is_configured:
+        server_key = self._key("MIDTRANS_SERVER_KEY")
+        if not server_key or not self.is_configured:
             return False
-        # Midtrans: HMAC-SHA512 of the body using server key; header
-        # X-Signature: "SHA512=<hex>" — verified below against raw body.
-        expected = hmac.new(
-            self._keys["MIDTRANS_SERVER_KEY"].encode(),
-            payload, hashlib.sha512).hexdigest()
-        return hmac.compare_digest(expected, signature)
+
+        # Parse JSON once if possible so we can check official Midtrans
+        # SHA512(order_id + status_code + gross_amount + server_key).
+        data: Optional[dict] = None
+        try:
+            parsed = json.loads(payload.decode("utf-8", "replace"))
+            if isinstance(parsed, dict):
+                data = parsed
+        except (ValueError, TypeError):
+            data = None
+
+        provided = (signature or "").strip()
+        if provided.upper().startswith("SHA512="):
+            provided = provided.split("=", 1)[1].strip()
+        if not provided and data is not None:
+            provided = str(data.get("signature_key", "") or "").strip()
+        if not provided:
+            return False
+
+        # 1. Official Midtrans notification digest
+        if data is not None and all(
+            k in data for k in ("order_id", "status_code", "gross_amount")
+        ):
+            raw_sig_input = (
+                f"{data['order_id']}{data['status_code']}"
+                f"{data['gross_amount']}{server_key}"
+            ).encode("utf-8")
+            expected_midtrans = hashlib.sha512(raw_sig_input).hexdigest()
+            if hmac.compare_digest(expected_midtrans, provided.lower()):
+                return True
+
+        # 2. Keyed HMAC-SHA512 over raw payload bytes
+        expected_hmac = hmac.new(
+            server_key.encode("utf-8"), payload, hashlib.sha512
+        ).hexdigest()
+        return hmac.compare_digest(expected_hmac, provided.lower())
+
+    def parse_webhook(self, body: bytes, signature: Optional[str]) -> PaymentEvent:
+        self._require_ready()
+        if not self.verify_signature(body, signature):
+            raise ValueError("Invalid Midtrans webhook signature")
+        try:
+            data = json.loads(body.decode("utf-8", "replace"))
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Invalid Midtrans webhook JSON payload") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Invalid Midtrans webhook JSON object")
+        order_ref = str(data.get("order_id") or data.get("order_ref") or "").strip()
+        if not order_ref:
+            raise ValueError("Missing order_id in Midtrans webhook")
+        raw_status = str(data.get("transaction_status") or data.get("status") or "").strip().lower()
+        event_type = _MIDTRANS_STATUS_TO_EVENT.get(raw_status, str(data.get("event") or "payment.pending"))
+        return PaymentEvent(
+            order_ref=order_ref,
+            event_type=event_type,
+            payload=data,
+            signature_valid=True,
+        )
 
 
 class XenditSandboxProvider(LiveProvider):
-    """Xendit. Sandbox key: XENDIT_API_KEY."""
+    """Xendit sandbox adapter. Keys: XENDIT_API_KEY (and optional
+    XENDIT_WEBHOOK_TOKEN for x-callback-token verification). Operates only in
+    explicit test mode."""
 
     name = "Xendit (sandbox)"
+    is_sandbox = True
 
     def __init__(self) -> None:
         super().__init__(self.name, ("XENDIT_API_KEY",))
 
     def create_order(self, session_id: str, amount: float, currency: str = "IDR",
                      **kwargs) -> QrisOrder:
-        if not self.is_configured:
-            raise ProviderNotConfiguredError(
-                "XenditSandbox provider is not configured"
-            )
+        self._require_ready()
         order_id = f"xl-{session_id}-{int(time.time())}"
         order = QrisOrder(
             order_id=order_id, session_id=session_id, amount=amount,
@@ -257,17 +345,50 @@ class XenditSandboxProvider(LiveProvider):
             expires_at=datetime.now(timezone.utc).replace(year=datetime.now(timezone.utc).year + 1),
             reference=order_id, status="pending",
         )
-        logger.info("Xendit order placeholder created: %s", order_id)
+        logger.info("Xendit sandbox order created: %s", order_id)
         return order
 
     def verify_signature(self, payload: bytes, signature: Optional[str]) -> bool:
-        if not signature or not self.is_configured:
+        api_key = self._key("XENDIT_API_KEY")
+        if not signature or not api_key or not self.is_configured:
             return False
-        # Xendit Signature-Version / X-Signature usage is provider-specific;
-        # the engine verifies whatever header the provider documents.
-        return hmac.compare_digest(
-            signature,
-            hashlib.sha256(payload).hexdigest(),
+        provided = signature.strip()
+        if not provided:
+            return False
+
+        # 1. Official Xendit x-callback-token verification when configured
+        callback_token = self._key("XENDIT_WEBHOOK_TOKEN")
+        if callback_token and hmac.compare_digest(callback_token, provided):
+            return True
+
+        # 2. Keyed HMAC-SHA256 using XENDIT_API_KEY (never unkeyed SHA-256)
+        expected_hmac = hmac.new(
+            api_key.encode("utf-8"), payload, hashlib.sha256
+        ).hexdigest()
+        return hmac.compare_digest(expected_hmac, provided.lower())
+
+    def parse_webhook(self, body: bytes, signature: Optional[str]) -> PaymentEvent:
+        self._require_ready()
+        if not self.verify_signature(body, signature):
+            raise ValueError("Invalid Xendit webhook signature")
+        try:
+            data = json.loads(body.decode("utf-8", "replace"))
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Invalid Xendit webhook JSON payload") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Invalid Xendit webhook JSON object")
+        order_ref = str(
+            data.get("external_id") or data.get("reference_id") or data.get("order_ref") or ""
+        ).strip()
+        if not order_ref:
+            raise ValueError("Missing external_id in Xendit webhook")
+        raw_status = str(data.get("status") or "").strip().lower()
+        event_type = _XENDIT_STATUS_TO_EVENT.get(raw_status, str(data.get("event") or "payment.pending"))
+        return PaymentEvent(
+            order_ref=order_ref,
+            event_type=event_type,
+            payload=data,
+            signature_valid=True,
         )
 
 
@@ -282,19 +403,15 @@ def register_provider(provider: PaymentProvider) -> PaymentProvider:
 
 
 def list_providers() -> list[PaymentProvider]:
-    """Return all registered providers, but filter out ``SimulationProvider``
-    unless an explicit test mode is active (fail-closed default).
-
-    In *customer* mode the sandbox provider is never part of the discovery
-    surface; it only appears when the calling environment explicitly opts in
-    (config ``payment.mode == "test"`` or env var ``PAYMENT_TEST_MODE=1``).
-    """
+    """Return configured providers, gating simulation and sandbox providers
+    behind explicit test mode (fail-closed default)."""
     providers = []
     for p in _PROVIDERS.values():
         if isinstance(p, SimulationProvider):
-            # Simulation is only visible through provider discovery when an
-            # explicit test mode is active (fail-closed default).
             if is_simulation_allowed():
+                providers.append(p)
+        elif getattr(p, "is_sandbox", False):
+            if is_simulation_allowed() and p.is_configured:
                 providers.append(p)
         elif p.is_configured:
             providers.append(p)
@@ -306,16 +423,7 @@ def get_provider(name: str) -> Optional[PaymentProvider]:
 
 
 def available_providers() -> list[PaymentProvider]:
-    providers: list[PaymentProvider] = []
-    for p in _PROVIDERS.values():
-        if isinstance(p, SimulationProvider):
-            # Simulation is only visible when an explicit test mode is active
-            # (fail‑closed default).
-            if is_simulation_allowed():
-                providers.append(p)
-        elif p.is_configured:
-            providers.append(p)
-    return providers
+    return list_providers()
 
 
 def is_simulation_allowed() -> bool:

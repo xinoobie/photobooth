@@ -43,7 +43,14 @@ from app_core.config import Config
 from app_core.logging_config import get_logger
 from database.database import get_db
 from database.models import Session as DBSession, Transaction as DBTransaction
-from photo_session_engine.entitlement import build_entitlement_snapshot
+from payment_engine.lifecycle import (
+    apply_cancelled_event as _apply_cancelled_event,
+    apply_expired_event as _apply_expired_event,
+    apply_failed_event as _apply_failed_event,
+    apply_success_event as _apply_success_event,
+    grant_entitlement as _grant_entitlement,
+    note_late_payment as _note_late_payment,
+)
 from payment_engine import PaymentEngine, VoucherManager, PaymentError
 from payment_engine.client import OrderResult
 from payment_engine.providers import PaymentEvent, SimulationProvider, list_providers
@@ -202,76 +209,6 @@ async def _get_payment_by_order_ref(session: AsyncSession, order_ref: str) -> Op
     result = await session.execute(
         select(DBTransaction).where(DBTransaction.method_reference == order_ref))
     return result.scalars().first()
-
-
-async def _grant_entitlement(txn: DBTransaction, session_row: DBSession,
-                             session: AsyncSession, commit: bool = True) -> str:
-    """Grant the entitlement for a settled payment (server-side, idempotent).
-
-    If an entitlement already exists for ``session_row.session_id``, the
-    existing immutable entitlement ID is returned untouched. Otherwise an
-    ``INSERT OR IGNORE`` against ``UNIQUE(session_id)`` guarantees that
-    concurrent webhooks or repeated verifications create at most one
-    entitlement snapshot frozen at grant time.
-    """
-    existing = await session.execute(
-        text("SELECT entitlement_id FROM entitlements WHERE session_id = :sid"),
-        {"sid": session_row.session_id},
-    )
-    existing_row = existing.first()
-    if existing_row is not None:
-        session_row.status = "ready"
-        if commit:
-            await session.commit()
-        return str(existing_row[0])
-
-    package = txn.package
-    entitlement_id = f"ENT-{txn.method_reference or 'unknown'}"
-    snapshot = build_entitlement_snapshot(
-        entitlement_id=entitlement_id,
-        session_id=session_row.session_id,
-        transaction_id=txn.id,
-        package=package,
-        package_id=txn.package_id,
-        amount_paid=txn.amount,
-        created_at=_utcnow(),
-    )
-    await session.execute(
-        text("INSERT OR IGNORE INTO entitlements "
-             "(entitlement_id, session_id, transaction_id, package_id, "
-             "package_snapshot, capture_quota, retake_quota, duration_seconds, "
-             "print_quota, filters, frames, effects, gallery_entitled, "
-             "gallery_expires_at, revoked, created_at) "
-             "VALUES (:eid, :sid, :tid, :pid, :ps, :cq, :rq, :ds, :pq, :f, "
-             ":fr, :e, :ge, :gex, :r, :ca)"),
-        {
-            "eid": snapshot.entitlement_id,
-            "sid": snapshot.session_id,
-            "tid": snapshot.transaction_id,
-            "pid": snapshot.package_id,
-            "ps": json.dumps(dict(snapshot.package_snapshot)),
-            "cq": snapshot.capture_quota,
-            "rq": snapshot.retake_quota,
-            "ds": snapshot.duration_seconds,
-            "pq": snapshot.print_quota,
-            "f": json.dumps(list(snapshot.allowed_filters)),
-            "fr": json.dumps(list(snapshot.allowed_frames)),
-            "e": json.dumps(list(snapshot.allowed_effects)),
-            "ge": 1 if snapshot.gallery_entitled else 0,
-            "gex": snapshot.gallery_expires_at,
-            "r": 1 if snapshot.revoked else 0,
-            "ca": snapshot.created_at,
-        })
-    session_row.capture_quota = snapshot.capture_quota
-    session_row.retake_quota = snapshot.retake_quota
-    session_row.duration_seconds = snapshot.duration_seconds
-    session_row.print_quota = snapshot.print_quota
-    session_row.status = "ready"
-    if commit:
-        await session.commit()
-    logger.info("Entitlement %s granted for session %s (amount %.2f)",
-                entitlement_id, session_row.session_id, txn.amount)
-    return entitlement_id
 
 
 # ── endpoints ──────────────────────────────────────────────────────────────
@@ -604,124 +541,8 @@ async def payment_webhook(payload: WebhookIn, session: AsyncSession = Depends(_s
                           message="webhook conflict: already finalized by "
                                   "another delivery", events=[])
 
-# ── payment-lifecycle helpers (Phase 1, D1) ────────────────────────────────
-
-
-def _note_late_payment(txn: DBTransaction) -> None:
-    """Mark a transaction as a late-payment exception for manual review.
-
-    Called ONLY from accepted-event lifecycle handlers for events that arrive
-    after the transaction entered a closed state (paid/expired/cancelled/failed).
-    It appends a note; it never changes status, paid_at, or entitlement.
-    Rejected/quarantined deliveries never reach this function.
-    """
-    marker = "late_payment_exception"
-    current = getattr(txn, "notes", None) or ""
-    txn.notes = (current + ";" if current else "") + marker
-
-
-async def _apply_success_event(txn: Optional[DBTransaction], session: AsyncSession,
-                                event: PaymentEvent, commit: bool = True) -> None:
-    """PAID only from an open (pending) payment.  Closed payments keep their
-    status: a late provider event is stored but never re-sets the payment
-    and never grants an entitlement (design correction, gate §3.1)."""
-    if txn is None:
-        return
-    if txn.status != "pending":
-        _note_late_payment(txn)
-        logger.warning(
-            "Late payment ignored: payment.success for closed transaction %s "
-            "(status=%s, order_ref=%s)", txn.id, txn.status, event.order_ref)
-        if commit:
-            await session.commit()
-        return
-    txn.status = "paid"
-    txn.paid_at = datetime.now(timezone.utc)
-    if commit:
-        await session.commit()
-    await _grant_entitlement(
-        txn, await _get_session_row(txn.session_id, session), session,
-        commit=commit)
-
-
-async def _apply_expired_event(txn: Optional[DBTransaction], session: AsyncSession,
-                                event: PaymentEvent, commit: bool = True) -> None:
-    """Expiration policy (D1): a pending payment becomes EXPIRED; a closed
-    payment only receives an idempotent event record (late exception)."""
-    if txn is None:
-        return
-    if txn.status == "pending":
-        txn.status = "expired"
-        txn.paid_at = None
-        if commit:
-            await session.commit()
-        logger.info(
-            "Payment %s marked EXPIRED (event=payment.expired, order_ref=%s, "
-            "txn=%s)", txn.id, event.order_ref, txn.id)
-    else:
-        _note_late_payment(txn)
-        logger.warning(
-            "Late payment event payment.expired for transaction %s "
-            "(status=%s, order_ref=%s) - no state change", txn.id, txn.status,
-            event.order_ref)
-        if commit:
-            await session.commit()
-
-
-async def _apply_cancelled_event(txn: Optional[DBTransaction], session: AsyncSession,
-                                  event: PaymentEvent, commit: bool = True) -> None:
-    """Cancellation policy (D2): a PENDING payment becomes CANCELLED (closed).
-
-    A closed payment receives only idempotent event records (late exception).
-    No entitlement is granted and no payment state is re-opened by a
-    cancelled event."""
-
-    if txn is None:
-        return
-    if txn.status != "pending":
-        _note_late_payment(txn)
-        logger.warning(
-            "Late payment event payment.cancelled for transaction %s "
-            "(status=%s, order_ref=%s) - no state change", txn.id, txn.status,
-            event.order_ref)
-        if commit:
-            await session.commit()
-        return
-    txn.status = "cancelled"
-    txn.paid_at = None
-    if commit:
-        await session.commit()
-    logger.info(
-        "Payment %s marked CANCELLED (event=payment.cancelled, order_ref=%s, "
-        "txn=%s)", txn.id, event.order_ref, txn.id)
-
-
-async def _apply_failed_event(txn: Optional[DBTransaction], session: AsyncSession,
-                              event: PaymentEvent, commit: bool = True) -> None:
-    """Failure policy (D2): a PENDING payment becomes FAILED (closed).
-
-    A closed payment receives only idempotent event records (late exception).
-    No entitlement is granted and no payment state is re-opened by a
-    failed event."""
-
-    if txn is None:
-        return
-    if txn.status != "pending":
-        _note_late_payment(txn)
-        logger.warning(
-            "Late payment event payment.failed for transaction %s "
-            "(status=%s, order_ref=%s) - no state change", txn.id, txn.status,
-            event.order_ref)
-        if commit:
-            await session.commit()
-        return
-    txn.status = "failed"
-    txn.paid_at = None
-    if commit:
-        await session.commit()
-    logger.info(
-        "Payment %s marked FAILED (event=payment.failed, order_ref=%s, "
-        "txn=%s)", txn.id, event.order_ref, txn.id)
+# Lifecycle helpers are canonicalized in payment_engine.lifecycle and re-exported
+# above (_grant_entitlement, _note_late_payment, _apply_*_event).
 
 
 async def _record_event(txn: Optional[DBTransaction], session: AsyncSession,

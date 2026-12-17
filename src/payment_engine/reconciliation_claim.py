@@ -82,7 +82,7 @@ class ReconciliationClaim:
         """
         if not self.granted or self.committed or self.rolled_back:
             raise RuntimeError("winner audit requires an open granted claim")
-        from api.payment_reconciliation import append_reconciliation_audit
+        from payment_engine.reconciliation_audit import append_reconciliation_audit
 
         return await append_reconciliation_audit(
             self.session, commit=False, **kwargs
