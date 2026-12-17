@@ -94,9 +94,14 @@ def test_full_session_flow(app, window):
     lp._on_start_session()
     assert where(w) == "countdown"
     cd = S["countdown"]
+    cd.INTER_SHOT_DELAY_MS = 0
+    assert cd._total_shots == 4
+    assert cd._current_shot == 1
     assert cd._countdown_value == 3
-    for _ in range(3):
-        cd._countdown_tick()
+    for shot in range(1, 5):
+        assert cd._current_shot == shot
+        for _ in range(3):
+            cd._countdown_tick()
     assert where(w) == "capture"
     assert len(getattr(w, "captured_photos", [])) == 4
     assert all(os.path.exists(p) for p in w.captured_photos)

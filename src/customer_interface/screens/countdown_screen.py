@@ -1,50 +1,168 @@
-"""Countdown screen: big glowing ring, then the camera fires."""
+"""Countdown screen: live preview + big glowing ring per shot (multi-pose)."""
 
 from __future__ import annotations
 
+import cv2
+import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QLabel
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
 
 from app_core.config import Config
 from camera_engine import get_camera_manager
 
-from ..theme import heading
+from .. import art
+from ..theme import heading, text_style
 from ..widgets import CountdownRing
 from .base_screen import BaseScreen
 
 
 class CountdownScreen(BaseScreen):
-    """3 - 2 - 1, then triggers real camera capture and moves to capture review."""
+    """Per-shot 3-2-1 countdown with live camera preview for every pose.
+
+    For a 2-photo or 4-photo package, runs a separate 3-2-1 countdown for each
+    pose so the customer can change poses between shots instead of snapping all
+    photos at once. For retakes (``main_window._retake_index``), runs a single
+    3-2-1 countdown and replaces only that slot.
+    """
 
     START_VALUE = 3
+    INTER_SHOT_DELAY_MS = 900
+    PREVIEW_INTERVAL_MS = 33
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._countdown_timer = QTimer(self)
         self._countdown_timer.timeout.connect(self._countdown_tick)
+        self._pause_timer = QTimer(self)
+        self._pause_timer.setSingleShot(True)
+        self._pause_timer.timeout.connect(self._begin_next_shot)
+        self._preview_timer = QTimer(self)
+        self._preview_timer.timeout.connect(self._on_preview_tick)
+
         self._countdown_value = self.START_VALUE
+        self._current_shot = 1
+        self._total_shots = 1
+        self._retake_index = None
+        self._shots_taken: list[str] = []
+        self._last_frame_id = -1
 
     def setup_ui(self):
-        lay = self.build_page(dark=True, shadow=False)
-        lay.addStretch(1)
+        lay = self.build_page(dark=True, shadow=False, margins=(48, 32, 48, 32))
+
+        body = QHBoxLayout()
+        body.setSpacing(36)
+
+        # Left: live camera preview so customer can pose for every shot
+        self._preview_label = QLabel("Siap berpose...")
+        self._preview_label.setAlignment(Qt.AlignCenter)
+        self._preview_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self._preview_label.setMinimumSize(420, 300)
+        self._preview_label.setStyleSheet(
+            "background:rgba(255,255,255,0.07);border:2px solid rgba(255,255,255,0.22);"
+            "border-radius:28px;font-size:22px;color:#CFC8F5;"
+        )
+        body.addWidget(self._preview_label, 6)
+
+        # Right: shot counter + big countdown ring + status message
+        right = QVBoxLayout()
+        right.setSpacing(18)
+        right.addStretch(1)
+
+        self._shot_badge = QLabel("Foto 1 dari 2")
+        self._shot_badge.setAlignment(Qt.AlignCenter)
+        self._shot_badge.setStyleSheet(
+            "color:#FFFFFF;font-size:24px;font-weight:700;"
+            "background:rgba(124,108,242,0.35);border:1.5px solid rgba(167,139,250,0.7);"
+            "border-radius:18px;padding:10px 24px;"
+        )
+        right.addWidget(self._shot_badge, alignment=Qt.AlignCenter)
+
         self.ring = CountdownRing(self.START_VALUE)
-        lay.addWidget(self.ring, 3, alignment=Qt.AlignCenter)
-        self.ready_label = QLabel("Get Ready!")
+        right.addWidget(self.ring, 0, alignment=Qt.AlignCenter)
+
+        self.ready_label = QLabel("Siap Berpose!")
         self.ready_label.setAlignment(Qt.AlignCenter)
-        self.ready_label.setStyleSheet(heading(56, "#FFFFFF", 800))
-        lay.addWidget(self.ready_label)
-        lay.addStretch(1)
+        self.ready_label.setWordWrap(True)
+        self.ready_label.setStyleSheet(heading(40, "#FFFFFF", 800))
+        right.addWidget(self.ready_label)
+
+        self._sub_hint = QLabel("Ubah pose tiap hitung mundur")
+        self._sub_hint.setAlignment(Qt.AlignCenter)
+        self._sub_hint.setStyleSheet(text_style(20, "#CFC8F5", 500))
+        right.addWidget(self._sub_hint)
+
+        right.addStretch(1)
+        body.addLayout(right, 4)
+        lay.addLayout(body, 1)
 
     def showEvent(self, event):
-        """Every visit starts a fresh 3-2-1."""
+        """Every visit starts a fresh multi-pose sequence (or single retake)."""
         super().showEvent(event)
-        self._countdown_value = self.START_VALUE
-        self.ring.set_value(self._countdown_value)
-        self._countdown_timer.start(1000)
+        self._countdown_timer.stop()
+        self._pause_timer.stop()
+
+        mw = self.main_window()
+        pkg = getattr(mw, "package", None) or {}
+        self._retake_index = getattr(mw, "_retake_index", None) if mw is not None else None
+        if self._retake_index is not None:
+            self._total_shots = 1
+        else:
+            self._total_shots = max(1, int(pkg.get("photo_count", 2)))
+            if mw is not None:
+                mw.captured_photos = []
+
+        self._current_shot = 1
+        self._shots_taken = []
+        self._last_frame_id = -1
+        self._start_shot_countdown()
+        self._preview_timer.start(self.PREVIEW_INTERVAL_MS)
 
     def hideEvent(self, event):
         self._countdown_timer.stop()
+        self._pause_timer.stop()
+        self._preview_timer.stop()
         super().hideEvent(event)
+
+    def _start_shot_countdown(self):
+        self._countdown_value = self.START_VALUE
+        self.ring.set_value(self._countdown_value)
+        if self._retake_index is not None:
+            self._shot_badge.setText(f"Ulangi Foto #{self._retake_index + 1}")
+        else:
+            self._shot_badge.setText(f"Foto {self._current_shot} dari {self._total_shots}")
+        self.ready_label.setText("Siap Berpose!")
+        self._countdown_timer.start(1000)
+
+    def _begin_next_shot(self):
+        self._current_shot += 1
+        self._start_shot_countdown()
+
+    def _on_preview_tick(self):
+        cam_mgr = get_camera_manager()
+        if not cam_mgr.is_camera_connected():
+            return
+        fid = cam_mgr.frame_id()
+        if fid == self._last_frame_id:
+            return
+        frame = cam_mgr.read_frame()
+        if frame is None:
+            return
+        self._last_frame_id = fid
+        lw, lh = self._preview_label.width(), self._preview_label.height()
+        if lw < 2 or lh < 2:
+            return
+        h, w = frame.shape[:2]
+        scale = min(lw / w, lh / h)
+        nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+        frame = cv2.resize(
+            frame, (nw, nh), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+        )
+        if bool(Config.instance().camera_settings.get("mirror_preview", True)):
+            frame = cv2.flip(frame, 1)
+        rgb = np.ascontiguousarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        image = QImage(rgb.data, nw, nh, rgb.strides[0], QImage.Format_RGB888).copy()
+        self._preview_label.setPixmap(art.rounded_pixmap(image, nw, nh, 24))
 
     def _countdown_tick(self):
         """Decrement countdown every second."""
@@ -54,56 +172,74 @@ class CountdownScreen(BaseScreen):
             self._on_countdown_complete()
             return
         self.ring.set_value(self._countdown_value)
-        self.logger.info("Countdown: %d", self._countdown_value)
+        self.logger.info(
+            "Countdown (shot %d/%d): %d",
+            self._current_shot,
+            self._total_shots,
+            self._countdown_value,
+        )
 
-    def _capture_from_camera(self) -> None:
-        """Capture real photo(s) from the active camera into ``main_window.captured_photos``."""
+    def _capture_single_shot(self) -> None:
+        """Capture ONE real photo for the current pose into ``main_window.captured_photos``."""
         mw = self.main_window()
         if mw is None:
             return
         cam_mgr = get_camera_manager()
         if not cam_mgr.is_camera_connected():
             self.logger.warning(
-                "Countdown finished with no connected camera; captured_photos left empty"
+                "Shot %d/%d finished with no connected camera",
+                self._current_shot,
+                self._total_shots,
             )
-            if not getattr(mw, "captured_photos", None):
-                mw.captured_photos = []
             return
 
         session_id = getattr(mw, "session_id", None) or "session"
         save_dir = Config.instance().data_dir / "photos" / str(session_id)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        retake_idx = getattr(mw, "_retake_index", None)
         existing = list(getattr(mw, "captured_photos", None) or [])
-        if retake_idx is not None:
-            mw._retake_index = None
-            path = cam_mgr.capture(save_dir=save_dir, prefix=f"retake_{retake_idx + 1}")
+        if self._retake_index is not None:
+            idx = self._retake_index
+            path = cam_mgr.capture(save_dir=save_dir, prefix=f"retake_{idx + 1}")
             if path:
-                if 0 <= retake_idx < len(existing):
-                    existing[retake_idx] = path
+                if 0 <= idx < len(existing):
+                    existing[idx] = path
                 else:
                     existing.append(path)
                 mw.captured_photos = existing
-                self.logger.info("Retake photo %d captured: %s", retake_idx + 1, path)
+                self._shots_taken.append(path)
+                self.logger.info("Retake photo %d captured: %s", idx + 1, path)
+            mw._retake_index = None
             return
 
-        pkg = getattr(mw, "package", None) or {}
-        target_count = max(1, int(pkg.get("photo_count", 2)))
-        shots: list[str] = []
-        for idx in range(target_count):
-            path = cam_mgr.capture(save_dir=save_dir, prefix=f"shot_{idx + 1}")
-            if path:
-                shots.append(path)
-        mw.captured_photos = shots
-        self.logger.info("Captured %d/%d real camera photo(s)", len(shots), target_count)
+        path = cam_mgr.capture(save_dir=save_dir, prefix=f"shot_{self._current_shot}")
+        if path:
+            existing.append(path)
+            mw.captured_photos = existing
+            self._shots_taken.append(path)
+            self.logger.info(
+                "Captured shot %d/%d: %s", self._current_shot, self._total_shots, path
+            )
 
     def _on_countdown_complete(self):
         self._countdown_timer.stop()
         self.ring.set_value(0)
-        self.logger.info("Countdown complete - trigger capture")
-        self._capture_from_camera()
-        self._transition_to_capture()
+        self.logger.info(
+            "Countdown complete - capturing shot %d/%d",
+            self._current_shot,
+            self._total_shots,
+        )
+        self._capture_single_shot()
+
+        if self._current_shot < self._total_shots:
+            self.ready_label.setText(f"Foto {self._current_shot} tersimpan! Ganti pose...")
+            if self.INTER_SHOT_DELAY_MS > 0:
+                self._pause_timer.start(self.INTER_SHOT_DELAY_MS)
+            else:
+                self._begin_next_shot()
+        else:
+            self.ready_label.setText("Selesai!")
+            self._transition_to_capture()
 
     def _transition_to_capture(self):
         self.go("capture")
