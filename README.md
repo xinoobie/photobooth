@@ -203,7 +203,7 @@ npm install
 npm run dev
 ```
 
-Tests: `venv2\Scripts\python -m pytest tests/ -q` (164 passing).
+Run tests with `venv2\Scripts\python -m pytest tests/ -q`.
 
 ## License & Copyright
 

@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
-import shutil
 import uuid
 from pathlib import Path
 from typing import Any
-
-import log_utils
-import logging
 
 logger = logging.getLogger("xinoobie.app_core.utils")
 
@@ -27,12 +24,12 @@ def atomic_save(file_path: Path, data: bytes, max_retries: int = 3) -> Path:
 
     for attempt in range(max_retries):
         try:
-            tmp_path.write_bytes(data)
-            # Flush and fsync to persist
-            tmp_path.flush()
-            os.fsync(tmp_path.fileno())
-            # Atomic rename on same filesystem
-            shutil.move(str(tmp_path), str(file_path))
+            with open(tmp_path, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            # Atomic replace on same filesystem
+            os.replace(tmp_path, file_path)
             logger.debug("Atomic save: %s (%d bytes)", file_path, len(data))
             return file_path
         except OSError as exc:

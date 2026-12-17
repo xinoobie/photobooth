@@ -84,9 +84,12 @@ class FlakyBackend(PrinterBackend):
         return {"name": self.name}
 
 
-def _wait_terminal(job, timeout=8.0):
+def _wait_for_status(job, expected_status, timeout=8.0):
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and not job.is_terminal():
+    while time.monotonic() < deadline:
+        if job.status == expected_status:
+            if expected_status != PrintStatus.FAILED or job.attempts >= job.max_attempts:
+                break
         time.sleep(0.02)
     return job
 
@@ -117,7 +120,7 @@ class TestRetry:
     def test_failure_exhausts_attempts(self, history):
         m = PrintManager(backend=FailingBackend(), history=history)
         job = m.add_job("S-1", "/x.png", max_attempts=2)
-        _wait_terminal(job)
+        _wait_for_status(job, PrintStatus.FAILED)
         assert job.status == PrintStatus.FAILED
         assert job.attempts == 2
         assert job.error == "printer offline"
@@ -126,7 +129,7 @@ class TestRetry:
     def test_transient_failure_then_success(self, history):
         m = PrintManager(backend=FlakyBackend(fail_times=1), history=history)
         job = m.add_job("S-1", "/x.png", max_attempts=3)
-        _wait_terminal(job)
+        _wait_for_status(job, PrintStatus.COMPLETED)
         assert job.status == PrintStatus.COMPLETED
         assert job.attempts == 2  # failed once, succeeded on 2nd
         m.stop()
@@ -134,12 +137,12 @@ class TestRetry:
     def test_manual_retry(self, history):
         m = PrintManager(backend=FailingBackend(), history=history)
         job = m.add_job("S-1", "/x.png", max_attempts=1)
-        _wait_terminal(job)
+        _wait_for_status(job, PrintStatus.FAILED)
         assert job.status == PrintStatus.FAILED
         # Swap to a working backend, then manually retry.
         m._default_backend = FlakyBackend(fail_times=0)
         assert m.retry_job(job.job_id) is True
-        _wait_terminal(job)
+        _wait_for_status(job, PrintStatus.COMPLETED)
         assert job.status == PrintStatus.COMPLETED
         m.stop()
 
@@ -148,7 +151,7 @@ class TestRetry:
         job = m.add_job("S-1", "/x.png")
         # While pending/printing, retry is rejected.
         assert m.retry_job(job.job_id) is False
-        _wait_terminal(job)
+        _wait_for_status(job, PrintStatus.COMPLETED)
         assert m.retry_job(job.job_id) is False  # completed -> not retryable
         m.stop()
 
@@ -157,7 +160,7 @@ class TestHistory:
     def test_completed_recorded(self, history):
         m = PrintManager(history=history)
         job = m.add_job("S-HIST", "/x.png", quantity=2, paper_size=PaperSize.FOUR_X_SIX)
-        _wait_terminal(job)
+        _wait_for_status(job, PrintStatus.COMPLETED)
         rec = history.get(job.job_id)
         assert rec is not None
         assert rec["status"] == "completed"
@@ -168,7 +171,7 @@ class TestHistory:
     def test_error_logged(self, history):
         m = PrintManager(backend=FailingBackend(), history=history)
         job = m.add_job("S-ERR", "/x.png", max_attempts=1)
-        _wait_terminal(job)
+        _wait_for_status(job, PrintStatus.FAILED)
         rec = history.get(job.job_id)
         assert rec["status"] == "failed"
         assert rec["error"] == "printer offline"
@@ -178,7 +181,7 @@ class TestHistory:
     def test_history_persists_across_store_instances(self, tmp_path, history):
         m = PrintManager(history=history)
         job = m.add_job("S-PERSIST", "/x.png")
-        _wait_terminal(job)
+        _wait_for_status(job, PrintStatus.COMPLETED)
         m.stop()
         # A fresh store on the same file sees the recorded job.
         fresh = PrintHistoryStore(db_path=history.db_path)
@@ -188,7 +191,7 @@ class TestHistory:
     def test_stats(self, history):
         m = PrintManager(history=history)
         j1 = m.add_job("S-1", "/x.png")
-        _wait_terminal(j1)
+        _wait_for_status(j1, PrintStatus.COMPLETED)
         stats = m.history_stats()
         assert stats["completed"] >= 1
         assert stats["total"] >= 1

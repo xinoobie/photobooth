@@ -14,11 +14,6 @@ Design (proven working state):
 * Teardown in exact order: remove overrides -> engine.dispose() (awaited,
   SQLAlchemy 2.1+ async Engine.dispose() is a coroutine) -> gc.collect() ->
   short drain -> unlink the temp database file.
-
-Verification
-------------
-* tests/test_payment_api.py: 14/14 passed
-* Full suite: 178 passed (two consecutive full-suite runs)
 """
 from __future__ import annotations
 
@@ -29,8 +24,8 @@ import sqlite3
 import sys
 import tempfile
 import time
-from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import AsyncIterator
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -113,23 +108,10 @@ def test_db(tmp_path):
     engine = database.engine
     session_factory = database.session_factory
 
-    async def _get_test_session() -> AsyncSession:
-        """Return one session per test from the isolated engine (awaited by FastAPI).
-
-        This is a plain async function, not an async-context-manager instance
-        and not a coroutine object: FastAPI profiles the dependency once, and
-        it must be a parameterless coroutine that yields the session value
-        itself for every ``Depends(_session)`` / ``Depends(api.payment._session)``
-        inside the payment routes. Wrapping the factory in ``@asynccontextmanager``
-        would make FastAPI profile the wrapper's bound ``__call__`` as a
-        callable with a required ``func`` query parameter, breaking EVERY
-        startup route with a 422 "Field required" response (see
-        docs/final-audit-report.md). Calling the function here (instead of
-        referencing it) would hand FastAPI a coroutine object and break
-        dependency profiling the same way.
-        """
+    async def _get_test_session() -> AsyncIterator[AsyncSession]:
+        """Yield one isolated session and close it after the request."""
         async with session_factory() as session:
-            return session
+            yield session
 
     override = _get_test_session
     app.dependency_overrides[_session] = override

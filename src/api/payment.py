@@ -791,7 +791,7 @@ async def payment_entitlement(session_id: int,
     if row is None:
         raise HTTPException(404, "No entitlement found for this session")
     (entitlement_id, snapshot, cq, rq, ds, pq, filters, frames, effects,
-     gallery_entitled, gallery_expires_at, revoked, created_at) = row._tuple()
+     gallery_entitled, gallery_expires_at, revoked, created_at) = row
     return {
         "entitlement_id": entitlement_id,
         "package_snapshot": json.loads(snapshot),

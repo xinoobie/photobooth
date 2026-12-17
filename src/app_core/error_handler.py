@@ -7,8 +7,6 @@ import traceback
 import logging
 from typing import Callable, TypeVar
 
-import log_utils
-
 logger = logging.getLogger("xinoobie.app_core.error")
 
 F = TypeVar("F", bound=Callable[..., object])
