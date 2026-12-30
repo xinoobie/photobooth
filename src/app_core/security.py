@@ -80,6 +80,29 @@ hash_pin = hash_password
 verify_pin = verify_password
 
 
+def verify_operator_pin(pin: str) -> bool:
+    """Verify a staff/operator kiosk PIN (for assisted unlock & operator menu).
+
+    Resolution order:
+      1. ``OPERATOR_UNLOCK_PIN`` environment variable (plaintext or ``pbkdf2_sha256$...``)
+      2. ``security.operator_pin`` in config.json (plaintext or ``pbkdf2_sha256$...``)
+      3. Default kiosk setup PIN ``"123456"``
+    """
+    candidate = (pin or "").strip()
+    if not candidate:
+        return False
+    import os
+    expected = (
+        os.environ.get("OPERATOR_UNLOCK_PIN")
+        or Config.instance().get("security.operator_pin")
+        or "123456"
+    )
+    expected_str = str(expected).strip()
+    if expected_str.startswith("pbkdf2_sha256$"):
+        return verify_pin(candidate, expected_str)
+    return hmac.compare_digest(candidate.encode("utf-8"), expected_str.encode("utf-8"))
+
+
 # ── auth tokens & revocation ────────────────────────────────────────────────
 
 _revoke_lock = threading.Lock()

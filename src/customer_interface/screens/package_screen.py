@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import urllib.request
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
 
@@ -16,8 +19,7 @@ config = Config.instance()
 logger = get_logger("xinoobie.customer_interface.packages")
 
 
-def _load_packages():
-    """Placeholder packages (Phase 1). Replace with a database query later."""
+def _default_packages() -> dict[str, dict]:
     return {
         "Basic": {"id": 1, "name": "Basic", "label": "1 Strip", "photo_count": 1,
                   "price": 20000, "retake_limit": 2, "icon": "image"},
@@ -26,6 +28,41 @@ def _load_packages():
         "Premium": {"id": 3, "name": "Premium", "label": "4 Strip", "photo_count": 4,
                     "price": 50000, "retake_limit": 5, "icon": "sparkles"},
     }
+
+
+def _fetch_live_packages(timeout: float = 0.35) -> dict[str, dict] | None:
+    """Fetch enabled packages from the embedded local API without importing DB."""
+    url = f"{config.delivery_base_url.rstrip('/')}/api/public/packages"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            rows = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(rows, list) or not rows:
+            return None
+        loaded: dict[str, dict] = {}
+        mid_idx = len(rows) // 2 if len(rows) >= 2 else 0
+        for idx, row in enumerate(rows):
+            name = str(row.get("name") or f"Paket {idx + 1}")
+            photo_count = max(1, int(row.get("photo_count") or 2))
+            loaded[name] = {
+                "id": row.get("id", idx + 1),
+                "name": name,
+                "label": row.get("description") or f"{photo_count} Foto",
+                "photo_count": photo_count,
+                "price": float(row.get("price") or 0),
+                "retake_limit": int(row.get("retake_limit") or 2),
+                "icon": "sparkles" if photo_count >= 4 else "image",
+                "recommended": idx == mid_idx,
+            }
+        return loaded
+    except Exception:
+        return None
+
+
+def _load_packages() -> dict[str, dict]:
+    """Load enabled packages from local API when running, else offline defaults."""
+    return _fetch_live_packages() or _default_packages()
 
 
 def rupiah(value: float) -> str:
@@ -43,21 +80,35 @@ class PackageScreen(BaseScreen):
     def setup_ui(self):
         lay = self.build_page("Pilih Paket Foto")
         lay.addStretch(1)
-        row = QHBoxLayout()
-        row.setSpacing(36)
-        row.addStretch(1)
+        self._cards_row = QHBoxLayout()
+        self._cards_row.setSpacing(36)
+        lay.addLayout(self._cards_row)
+        lay.addStretch(1)
+        self._rebuild_cards()
+        self.add_footer(lay, self._on_next, "Next", on_back=self.nav("language"))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        live = _fetch_live_packages()
+        if live and live != self._packages:
+            self._packages = live
+            self._rebuild_cards()
+
+    def _rebuild_cards(self):
+        while self._cards_row.count():
+            item = self._cards_row.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self._cards_row.addStretch(1)
         cards = []
         for name, data in self._packages.items():
             cards.append(self._create_package_widget(name, data))
-            row.addWidget(cards[-1])
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addStretch(1)
+            self._cards_row.addWidget(cards[-1])
+        self._cards_row.addStretch(1)
         self._names = list(self._packages)
         self._group = OptionGroup(cards, self._on_index)
         rec = next((i for i, d in enumerate(self._packages.values()) if d.get("recommended")), 0)
         self._group.select(rec)
-        self.add_footer(lay, self._on_next, "Next", on_back=self.nav("language"))
 
     def _create_package_widget(self, pkg_name: str, pkg_data: dict) -> OptionCard:
         card = OptionCard()

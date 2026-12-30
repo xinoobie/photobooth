@@ -19,7 +19,7 @@ from camera_engine import get_camera_manager
 
 from .. import art
 from ..theme import ACCENT_HI, heading, text_style
-from ..widgets import RoundButton, icon_pixmap
+from ..widgets import Button, RoundButton, icon_pixmap
 from .base_screen import BaseScreen
 
 logger = get_logger("xinoobie.customer_interface.live_preview")
@@ -132,9 +132,21 @@ class LivePreviewScreen(BaseScreen):
         self._shutter.clicked.connect(self._on_start_session)
         bar.addWidget(self._shutter)
         bar.addStretch(1)
-        bar.addSpacing(72)
+        self._mirror_btn = Button("Cermin: ON", "glass", height=58, font_size=18, min_width=164)
+        self._mirror_btn.clicked.connect(self._toggle_mirror)
+        bar.addWidget(self._mirror_btn)
         lay.addLayout(bar)
         self._set_status("searching")
+
+    def _toggle_mirror(self):
+        """Toggle live preview horizontal mirror without affecting saved photos."""
+        self._mirror = not self._mirror
+        self._sync_mirror_button()
+        config.camera_settings["mirror_preview"] = self._mirror
+
+    def _sync_mirror_button(self):
+        if hasattr(self, "_mirror_btn"):
+            self._mirror_btn.setText("Cermin: ON" if self._mirror else "Cermin: OFF")
 
     def _set_preview_placeholder_style(self):
         self._preview_label.setStyleSheet(
@@ -213,6 +225,7 @@ class LivePreviewScreen(BaseScreen):
     def _on_camera_ready(self, info):
         self._progress.hide()
         self._mirror = bool(config.camera_settings.get("mirror_preview", True))
+        self._sync_mirror_button()
         self._last_frame_id = -1
         self._set_status("connected", f"Terhubung: {info.label}")
         self._frame_timer.start(self.FRAME_INTERVAL_MS)

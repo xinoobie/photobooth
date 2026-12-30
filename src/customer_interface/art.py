@@ -78,36 +78,37 @@ def sample_portrait(w: int = 400, h: int = 500, seed: int = 0) -> QImage:
 
 
 # ---- filters / adjustments ------------------------------------------------------
-FILTER_NAMES = ["Normal", "Warm", "B&W", "Film", "Soft", "Cool", "Soft Flash Beauty"]
+from image_processing_engine.filters import FILTER_REGISTRY as _ENGINE_FILTERS
+
+_LEGACY_FILTER_ORDER = ["Normal", "Warm", "B&W", "Film", "Soft", "Cool", "Soft Flash Beauty"]
+FILTER_NAMES = [
+    *[name for name in _LEGACY_FILTER_ORDER if name in _ENGINE_FILTERS],
+    *[name for name in _ENGINE_FILTERS if name not in _LEGACY_FILTER_ORDER],
+]
 
 
 def apply_filter(arr: np.ndarray, name: str, intensity: float = 1.0) -> np.ndarray:
-    # The beauty preset uses the canonical engine implementation so the live
-    # preview, thumbnails and final saved photo all match exactly.
+    # Delegate to the canonical image_processing_engine registry so live preview,
+    # filter thumbnails, editor, and final saved output all match identically.
+    if name == "Normal" or name not in _ENGINE_FILTERS:
+        return arr
     if name == "Soft Flash Beauty":
         from image_processing_engine.beauty import soft_flash_beauty_np
         return soft_flash_beauty_np(arr, intensity)
-    x = arr.astype(np.float32)
-    if name == "Warm":
-        x[..., 0] = x[..., 0] * 1.08 + 8
-        x[..., 2] = x[..., 2] * 0.90
-    elif name == "B&W":
-        g = x @ np.array([0.299, 0.587, 0.114], np.float32)
-        x = np.repeat(g[..., None], 3, axis=2)
-    elif name == "Film":
-        x = (x - 128) * 0.88 + 128 + 10
-        x[..., 1] *= 1.03
-        x[..., 2] *= 1.05
-        rng = np.random.default_rng(3)
-        x += rng.normal(0, 5, x.shape[:2])[..., None]
-    elif name == "Soft":
-        blur = cv2.GaussianBlur(arr, (0, 0), max(2, arr.shape[1] / 90)).astype(np.float32)
-        x = x * 0.45 + blur * 0.55
-        x = x * 1.04 + 6
-    elif name == "Cool":
-        x[..., 2] = x[..., 2] * 1.10 + 4
-        x[..., 0] *= 0.92
-    return np.clip(x, 0, 255).astype(np.uint8)
+    from PIL import Image
+
+    alpha = max(0.0, min(1.0, float(intensity)))
+    if alpha <= 0.0:
+        return arr
+    pil_in = Image.fromarray(arr)
+    fn = _ENGINE_FILTERS[name]
+    try:
+        pil_out = fn(pil_in, intensity=alpha)
+    except TypeError:
+        pil_out = fn(pil_in)
+        if alpha < 1.0:
+            pil_out = Image.blend(pil_in, pil_out, alpha)
+    return np.asarray(pil_out.convert("RGB"), dtype=np.uint8)
 
 
 def adjust(arr: np.ndarray, brightness: float = 1.0, contrast: float = 1.0, saturation: float = 1.0) -> np.ndarray:

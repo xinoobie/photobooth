@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QScrollArea, QSlider, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from app_core.config import Config
@@ -30,6 +30,8 @@ class PhotoEditorScreen(BaseScreen):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._base_images = []
+        self._original_images = []
+        self._showing_original = False
         self._frame = art.FRAME_STYLES[0]["name"]
         self._filter = "Normal"
         self._edits = dict(art.DEFAULT_EDITS)
@@ -41,9 +43,22 @@ class PhotoEditorScreen(BaseScreen):
         lay = self.build_page()
         body = QHBoxLayout()
         body.setSpacing(36)
+        left_col = QVBoxLayout()
+        left_col.setSpacing(12)
         self._preview = PixmapView()
         self._preview.setMinimumWidth(420)
-        body.addWidget(self._preview, 4)
+        left_col.addWidget(self._preview, 1)
+
+        self._compare_btn = Button(
+            "Bandingkan Asli (Before / After)",
+            "ghost",
+            height=48,
+            font_size=16,
+            min_width=280,
+        )
+        self._compare_btn.clicked.connect(self._toggle_compare_original)
+        left_col.addWidget(self._compare_btn, alignment=Qt.AlignCenter)
+        body.addLayout(left_col, 4)
 
         panel = GlassCard(radius=28, shadow=False)
         pv = QVBoxLayout(panel)
@@ -107,7 +122,7 @@ class PhotoEditorScreen(BaseScreen):
         cards = []
         for name in art.FILTER_NAMES:
             c = OptionCard(radius=18, badge=False)
-            c.setMinimumSize(120, 100)
+            c.setMinimumSize(140, 145)
             v = QVBoxLayout(c)
             v.setContentsMargins(10, 10, 10, 8)
             t = PhotoTile(art.np_to_qimage(art.apply_filter(base, name)), radius=12)
@@ -116,11 +131,17 @@ class PhotoEditorScreen(BaseScreen):
             v.addWidget(t, 1)
             lbl = QLabel(name)
             lbl.setAlignment(Qt.AlignCenter)
-            lbl.setStyleSheet(heading(18, INK, 700))
+            lbl.setStyleSheet(heading(16, INK, 700))
             v.addWidget(lbl)
             cards.append(c)
         self._filter_group = OptionGroup(cards, lambda i: self._set_filter(art.FILTER_NAMES[i]))
-        return self._thumb_grid(cards, 3)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.setWidget(self._thumb_grid(cards, 3))
+        return scroll
 
     def _build_edit_tab(self) -> QWidget:
         w = QWidget()
@@ -256,6 +277,9 @@ class PhotoEditorScreen(BaseScreen):
         super().showEvent(event)
         mw = self.main_window()
         self._base_images = list(getattr(mw, "selected_photos", None) or self.photos(2)[:2])
+        self._original_images = list(self._base_images)
+        self._showing_original = False
+        self._sync_compare_button()
         self._frame = getattr(mw, "selected_frame", None) or self._frame
         self._filter = getattr(mw, "selected_filter", None) or self._filter
         self._overlays = list((getattr(mw, "final_edits", None) or {}).get("overlays") or [])
@@ -290,6 +314,20 @@ class PhotoEditorScreen(BaseScreen):
         for key, (slider, lbl) in self._sliders.items():
             lbl.setText(f"{slider.value():+d}" if key == "brightness" else f"{slider.value()}%")
 
+    def _toggle_compare_original(self):
+        """Switch between showing the unmodified original photos and the edited preview."""
+        self._showing_original = not self._showing_original
+        self._sync_compare_button()
+        self._update_display()
+
+    def _sync_compare_button(self):
+        if hasattr(self, "_compare_btn"):
+            self._compare_btn.setText(
+                "Menampilkan Foto Asli — Kembali ke Edit"
+                if self._showing_original
+                else "Bandingkan Asli (Before / After)"
+            )
+
     def _update_display(self):
         """Re-render the finished card with the current frame/filter/edits.
 
@@ -299,6 +337,14 @@ class PhotoEditorScreen(BaseScreen):
         if not self._base_images:
             return
         self._sync_value_labels()
+
+        if self._showing_original:
+            src = self._original_images or self._base_images
+            self._preview.set_pixmap(
+                art.render_result(src, self._frame, "Normal", art.DEFAULT_EDITS, 560,
+                                  overlays=[], intensity=1.0)
+            )
+            return
 
         imgs = self._base_images
         intensity = getattr(self.main_window(), "filter_intensity", 1.0)

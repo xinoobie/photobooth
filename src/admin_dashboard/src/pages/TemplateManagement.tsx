@@ -29,6 +29,11 @@ export default function TemplateManagement() {
   const [frameName, setFrameName] = useState("");
   const [framePath, setFramePath] = useState("frames/custom_frame.png");
   const [frameCategory, setFrameCategory] = useState("wedding");
+  const [uploadName, setUploadName] = useState("");
+  const [uploadCategory, setUploadCategory] = useState("wedding");
+  const [uploadFileName, setUploadFileName] = useState("");
+  const [uploadDataUrl, setUploadDataUrl] = useState("");
+  const [uploading, setUploading] = useState(false);
 
   const [layoutName, setLayoutName] = useState("");
   const [layoutType, setLayoutType] = useState("strip");
@@ -52,6 +57,49 @@ export default function TemplateManagement() {
   useEffect(() => {
     load();
   }, []);
+
+  const onPickFrameFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadFileName(file.name);
+    if (!uploadName.trim()) {
+      setUploadName(file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "));
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setUploadDataUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const uploadFrameFile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uploadName.trim() || !uploadFileName || !uploadDataUrl) {
+      setMsg("Pilih file PNG/WebP/JPG dan isi nama frame terlebih dahulu.");
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await api.uploadCreativeFrame({
+        name: uploadName.trim(),
+        filename: uploadFileName,
+        content_base64: uploadDataUrl,
+        category: uploadCategory.trim() || "studio",
+        is_enabled: true,
+      });
+      setUploadName("");
+      setUploadFileName("");
+      setUploadDataUrl("");
+      setMsg(`Frame '${res.name}' berhasil diupload (${res.image_path}).`);
+      await load();
+    } catch (err) {
+      setMsg(String(err));
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const addFrame = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -150,6 +198,42 @@ export default function TemplateManagement() {
 
       <section style={{ background: "var(--card)", border: "1px solid var(--border)", borderRadius: 12, padding: 16 }}>
         <h3 style={{ marginTop: 0 }}>Frames & Overlays</h3>
+
+        <form onSubmit={uploadFrameFile} style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", padding: 12, marginBottom: 14, borderRadius: 10, border: "1px dashed var(--border)" }}>
+          <input
+            type="file"
+            accept="image/png,image/webp,image/jpeg"
+            onChange={onPickFrameFile}
+            style={{ fontSize: 13 }}
+          />
+          <input
+            value={uploadName}
+            onChange={(e) => setUploadName(e.target.value)}
+            placeholder="Nama frame baru (mis. Wedding Gold)"
+            style={{ padding: 8, borderRadius: 8, border: "1px solid var(--border)", minWidth: 220 }}
+          />
+          <input
+            value={uploadCategory}
+            onChange={(e) => setUploadCategory(e.target.value)}
+            placeholder="Kategori"
+            style={{ width: 130, padding: 8, borderRadius: 8, border: "1px solid var(--border)" }}
+          />
+          <button
+            type="submit"
+            disabled={uploading || !uploadDataUrl}
+            style={{ padding: "8px 16px", borderRadius: 8, border: "none", background: "var(--accent)", color: "#fff", cursor: uploading ? "wait" : "pointer", fontWeight: 600 }}
+          >
+            {uploading ? "Uploading..." : "Upload Frame PNG"}
+          </button>
+          {uploadDataUrl && (
+            <img
+              src={uploadDataUrl}
+              alt="Preview frame"
+              style={{ height: 48, width: 36, objectFit: "cover", borderRadius: 6, border: "1px solid var(--border)" }}
+            />
+          )}
+        </form>
+
         <form onSubmit={addFrame} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
           <input value={frameName} onChange={(e) => setFrameName(e.target.value)} placeholder="Frame name" style={{ padding: 8, borderRadius: 8, border: "1px solid var(--border)" }} />
           <input value={framePath} onChange={(e) => setFramePath(e.target.value)} placeholder="Relative asset path (.png/.webp)" style={{ padding: 8, borderRadius: 8, border: "1px solid var(--border)", minWidth: 240 }} />

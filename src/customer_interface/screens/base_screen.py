@@ -144,10 +144,35 @@ class BaseScreen(QWidget):
         lay = QVBoxLayout(self.page)
         lay.setContentsMargins(*margins)
         lay.setSpacing(22)
-        lay.addWidget(AppHeader(dark=dark, right=header_right))
+        right_box = QWidget()
+        rlay = QHBoxLayout(right_box)
+        rlay.setContentsMargins(0, 0, 0, 0)
+        rlay.setSpacing(10)
+        if header_right is not None:
+            rlay.addWidget(header_right)
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QPushButton
+        admin_btn = QPushButton("⚙")
+        admin_btn.setToolTip("Menu Operator (PIN / Ctrl+Shift+A)")
+        admin_btn.setFixedSize(40, 40)
+        admin_btn.setCursor(Qt.PointingHandCursor)
+        admin_btn.setStyleSheet(
+            "QPushButton { background: rgba(148,163,184,0.16); color: "
+            + ("#CBD5E1" if dark else "#64748B")
+            + "; border: 1px solid rgba(148,163,184,0.28); border-radius: 20px; font-size: 18px; }"
+            "QPushButton:hover { background: rgba(124,108,242,0.28); color: #FFFFFF; }"
+        )
+        admin_btn.clicked.connect(self.cb(self._open_operator_menu))
+        rlay.addWidget(admin_btn)
+        lay.addWidget(AppHeader(dark=dark, right=right_box))
         if title:
             lay.addWidget(title_block(title, subtitle, dark))
         return lay
+
+    def _open_operator_menu(self):
+        mw = self.main_window()
+        if mw is not None and hasattr(mw, "open_operator_menu"):
+            mw.open_operator_menu()
 
     def add_footer(self, lay: QVBoxLayout, on_next: Optional[Callable] = None, next_text: str = "Next",
                    on_back: Optional[Callable] = None, next_icon: str = "arrow-right",

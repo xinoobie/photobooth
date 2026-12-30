@@ -7,23 +7,30 @@ All asset paths are validated against path traversal.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
+import re
+import uuid
 from pathlib import Path
 from typing import AsyncIterator, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.audit_logger import record_audit
 from api.auth import require_creative, require_operator
+from app_core.config import Config
 from database.database import get_db
 from database.models import Filter, Frame, Layout
 
 router = APIRouter(prefix="/api/creative", tags=["creative"])
 
 _ALLOWED_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 async def _session() -> AsyncIterator[AsyncSession]:
@@ -52,6 +59,17 @@ class FrameCreate(BaseModel):
     description: Optional[str] = None
     image_path: str = Field(..., min_length=1, max_length=512)
     category: Optional[str] = None
+    is_enabled: bool = True
+    price: Optional[float] = Field(default=0.0, ge=0)
+    sort_order: int = 0
+
+
+class FrameUploadPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    filename: str = Field(..., min_length=1, max_length=255)
+    content_base64: str = Field(..., min_length=8)
+    description: Optional[str] = None
+    category: Optional[str] = "studio"
     is_enabled: bool = True
     price: Optional[float] = Field(default=0.0, ge=0)
     sort_order: int = 0
@@ -123,6 +141,85 @@ async def list_frames(
         }
         for r in rows
     ]
+
+
+@router.post("/frames/upload")
+async def upload_frame(
+    payload: FrameUploadPayload,
+    request: Request,
+    actor: dict = Depends(require_creative),
+    session: AsyncSession = Depends(_session),
+):
+    """Upload a real PNG/JPG/WebP frame image file (base64) and register it in DB."""
+    orig_name = Path(payload.filename).name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in _ALLOWED_IMAGE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported frame image extension (allowed: {sorted(_ALLOWED_IMAGE_EXTS)})",
+        )
+
+    b64_data = payload.content_base64.strip()
+    if "," in b64_data and b64_data.lower().startswith("data:"):
+        b64_data = b64_data.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(b64_data, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 image payload")
+
+    if not raw or len(raw) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Image file must be between 1 byte and {_MAX_UPLOAD_BYTES // (1024 * 1024)} MB",
+        )
+
+    # Verify image bytes actually decode as a valid raster image (blocks spoofed payloads).
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            img.verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Uploaded file is not a valid image")
+
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(orig_name).stem).strip("_") or "frame"
+    safe_filename = f"{stem[:48]}_{uuid.uuid4().hex[:8]}{ext}"
+    frames_dir = Path(Config.instance().data_dir) / "assets" / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    dest = (frames_dir / safe_filename).resolve()
+    if not dest.is_relative_to(frames_dir.resolve()):
+        raise HTTPException(status_code=400, detail="Invalid destination path")
+    dest.write_bytes(raw)
+
+    rel_path = f"frames/{safe_filename}"
+    frame = Frame(
+        name=payload.name.strip(),
+        description=payload.description,
+        image_path=rel_path,
+        category=payload.category,
+        is_enabled=payload.is_enabled,
+        price=payload.price,
+        sort_order=payload.sort_order,
+    )
+    session.add(frame)
+    await session.flush()
+    await record_audit(
+        session,
+        action="creative.frame_uploaded",
+        user_id=actor["id"],
+        target_type="frame",
+        target_id=frame.id,
+        after={"name": frame.name, "image_path": rel_path, "size_bytes": len(raw)},
+        request=request,
+    )
+    await session.commit()
+    await session.refresh(frame)
+    return {
+        "id": frame.id,
+        "name": frame.name,
+        "image_path": frame.image_path,
+        "category": frame.category,
+        "is_enabled": frame.is_enabled,
+        "size_bytes": len(raw),
+    }
 
 
 @router.post("/frames")

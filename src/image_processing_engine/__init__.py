@@ -8,6 +8,7 @@ PIL card the UI can paint.
 
 from .editor import PhotoEditor
 from .engine import PhotoEngine  # thin orchestrator, kept for backwards compat
+from .gif_maker import create_boomerang_gif
 from .filters import (
     FILTER_REGISTRY,
     black_white,
@@ -53,4 +54,5 @@ __all__ = [
     "ImageBackend",
     "ImageProcessingPipeline",
     "OptionalGPUBackend",
+    "create_boomerang_gif",
 ]

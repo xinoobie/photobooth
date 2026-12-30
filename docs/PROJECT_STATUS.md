@@ -1,9 +1,9 @@
 # Xinoobie Photobooth — Project Status
 
-- **Last Updated**: 2026-12-17
-- **Active Branch**: `feature/d3-2-phase1-safety-fence`
-- **Architecture Stack**: PySide6 (Qt 6) Desktop Kiosk + FastAPI Backend + SQLite (WAL) + OpenCV/Pillow Image Engine + React/TypeScript Admin Dashboard + PyInstaller/Portable Windows Packaging
-- **Automated Verification**: All automated unit, integration, security, recovery, and UI smoke suites passing (`500+ passed, 0 failed`), React Admin Dashboard production build clean, PyInstaller clean-room launch verified.
+- **Last Updated**: 2026-12-30
+- **Active Branch**: `main` (v1.1.0 Commercial Polish)
+- **Architecture Stack**: PySide6 (Qt 6) Desktop Kiosk + FastAPI Backend + SQLite (WAL) + OpenCV/Pillow Image Engine + React/TypeScript Admin Dashboard + Cloudflare Public QR Tunnel + PyInstaller/Portable Windows Packaging
+- **Automated Verification**: All automated unit, integration, security, recovery, and UI smoke suites passing (`513 passed, 0 failed`), React Admin Dashboard production build clean, PyInstaller clean-room launch verified.
 
 ---
 
@@ -26,6 +26,7 @@
 | Phase 12 | E2E, security, recovery runbook & perf baselines | Complete | `docs/RECOVERY_RUNBOOK.md`, `docs/phase12-technical-report.md` |
 | Phase 13 | Windows PyInstaller/portable packaging & rollback | Complete | `scripts/release_manifest.py`, `docs/RELEASE_AND_ROLLBACK.md` |
 | Alignment | Midtrans Core API v2 QRIS + auto-polling, 12 Master filters, PID-2 Option A, Gallery Share Code/ZIP/Rate Limit/Mobile UI, Admin Filter/Template/Payment pages | Complete | `tests/test_midtrans_qris_integration.py`, `tests/test_master_prompt_compliance.py` |
+| v1.1 Polish | All 19 scrollable studio filters + Before/After toggle + studio shutter flash + live Mirror toggle + Boomerang GIF generator + Voucher & PIN Operator Unlock + PIN Kiosk Operator Menu + Korean-studio mobile gallery (Strip + GIF + HD + ZIP) + Direct PNG Frame Upload + Live DB-synced Kiosk Packages + Cloudflare Quick Tunnel | Complete | `tests/test_v11_commercial_polish.py`, `tests/test_public_tunnel.py` |
 
 ---
 

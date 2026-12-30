@@ -6,13 +6,20 @@ import threading
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
+from PySide6.QtWidgets import QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QVBoxLayout
 
 from app_core.config import Config
-from payment_engine import MidtransAPIError, MidtransQrisProvider, PaymentManager, QrisOrder
+from app_core.security import verify_operator_pin
+from payment_engine import (
+    MidtransAPIError,
+    MidtransQrisProvider,
+    PaymentManager,
+    QrisOrder,
+    VoucherManager,
+)
 
 from ..theme import ACCENT, INK, MUTED, heading, text_style
-from ..widgets import GlassCard, OptionCard, OptionGroup, QRWidget, icon_pixmap
+from ..widgets import Button, GlassCard, OptionCard, OptionGroup, QRWidget, icon_pixmap
 from .base_screen import BaseScreen
 from .package_screen import rupiah
 
@@ -40,6 +47,7 @@ class PaymentScreen(BaseScreen):
         parent=None,
         *,
         midtrans_provider: Optional[MidtransQrisProvider] = None,
+        voucher_manager: Optional[VoucherManager] = None,
         poll_interval_ms: int = 3000,
     ):
         super().__init__(parent)
@@ -47,6 +55,9 @@ class PaymentScreen(BaseScreen):
         self._package = None
         self._amount = 0.0
         self._midtrans_provider = midtrans_provider
+        self._vouchers = voucher_manager or VoucherManager()
+        self._applied_voucher_code: Optional[str] = None
+        self._discount_amount: float = 0.0
         self._poll_interval_ms = max(100, int(poll_interval_ms))
         self._active_order: Optional[QrisOrder] = None
         self._charge_in_flight = False
@@ -88,28 +99,53 @@ class PaymentScreen(BaseScreen):
             left.addWidget(c)
             cards.append(c)
         left.addStretch(1)
+        self._operator_btn = Button(
+            "Mode Operator (PIN)", "ghost", height=50, font_size=16, min_width=240
+        )
+        self._operator_btn.clicked.connect(self._on_operator_unlock_click)
+        left.addWidget(self._operator_btn, alignment=Qt.AlignLeft)
         body.addLayout(left, 5)
 
         self._panel = GlassCard(radius=28, shadow=False)
         pv = QVBoxLayout(self._panel)
-        pv.setContentsMargins(32, 28, 32, 28)
-        pv.setSpacing(12)
-        self._qr = QRWidget("xinoobie://pay", 300)
+        pv.setContentsMargins(32, 24, 32, 24)
+        pv.setSpacing(10)
+        self._qr = QRWidget("xinoobie://pay", 280)
         pv.addWidget(self._qr, 1, Qt.AlignHCenter)
         self._panel_title = QLabel()
         self._panel_title.setAlignment(Qt.AlignCenter)
         self._panel_title.setWordWrap(True)
-        self._panel_title.setStyleSheet(text_style(22, MUTED, 600))
+        self._panel_title.setStyleSheet(text_style(20, MUTED, 600))
         pv.addWidget(self._panel_title)
         self._total = QLabel()
         self._total.setAlignment(Qt.AlignCenter)
-        self._total.setStyleSheet(heading(44, ACCENT, 800))
+        self._total.setStyleSheet(heading(40, ACCENT, 800))
         pv.addWidget(self._total)
         self._amount_input = QLineEdit()
         self._amount_input.setAlignment(Qt.AlignCenter)
         self._amount_input.setPlaceholderText("Jumlah tunai")
         self._amount_input.setMaximumWidth(360)
         pv.addWidget(self._amount_input, alignment=Qt.AlignCenter)
+
+        # Voucher / Promo code input
+        vrow = QHBoxLayout()
+        vrow.setSpacing(8)
+        self._voucher_input = QLineEdit()
+        self._voucher_input.setPlaceholderText("Kode Voucher / Promo")
+        self._voucher_input.setStyleSheet("font-size:16px;padding:8px 12px;")
+        self._voucher_input.returnPressed.connect(self._on_apply_voucher)
+        self._voucher_btn = Button("Pakai", "ghost", height=42, font_size=15, min_width=100)
+        self._voucher_btn.clicked.connect(self._on_apply_voucher)
+        vrow.addWidget(self._voucher_input, 1)
+        vrow.addWidget(self._voucher_btn)
+        pv.addLayout(vrow)
+
+        self._voucher_status = QLabel("")
+        self._voucher_status.setAlignment(Qt.AlignCenter)
+        self._voucher_status.setWordWrap(True)
+        self._voucher_status.setStyleSheet(text_style(15, MUTED, 600))
+        pv.addWidget(self._voucher_status)
+
         body.addWidget(self._panel, 4)
         lay.addLayout(body, 1)
 
@@ -121,8 +157,76 @@ class PaymentScreen(BaseScreen):
         super().showEvent(event)
         self._settled = False
         self._active_order = None
+        self._applied_voucher_code = None
+        self._discount_amount = 0.0
+        if hasattr(self, "_voucher_input"):
+            self._voucher_input.clear()
+        if hasattr(self, "_voucher_status"):
+            self._voucher_status.setText("")
         self._package = self._get_selected_package()
         self._on_method_changed(max(self._group.index, 0))
+
+    def _effective_price(self) -> float:
+        base_price = float((self._package or {}).get("price", 0))
+        return max(0.0, round(base_price - self._discount_amount, 2))
+
+    def apply_voucher_code(self, code: str) -> bool:
+        """Validate and apply a promo/voucher code to the current package price."""
+        normalized = (code or "").strip().upper()
+        if not normalized:
+            self._voucher_status.setText("Masukkan kode voucher terlebih dahulu.")
+            return False
+        voucher = self._vouchers.resolve_voucher(normalized)
+        if voucher is None:
+            self._voucher_status.setStyleSheet(text_style(15, "#DC2626", 600))
+            self._voucher_status.setText(f"Voucher '{normalized}' tidak valid atau sudah habis.")
+            return False
+        base_price = float((self._package or {}).get("price", 0))
+        discount = self._vouchers.apply_voucher(voucher, base_price)
+        self._applied_voucher_code = voucher.code
+        self._discount_amount = min(base_price, float(discount))
+        net = self._effective_price()
+        self._voucher_status.setStyleSheet(text_style(15, "#16A34A", 700))
+        self._voucher_status.setText(
+            f"Voucher {voucher.code} aktif! Hemat {rupiah(self._discount_amount)}"
+        )
+        # Invalidate any previously created QRIS order because the amount changed.
+        self._active_order = None
+        if net <= 0.0:
+            self._settled = True
+            self._stop_polling()
+            self._total.setText("GRATIS (Rp 0)")
+            self._finalize_local_payment(0.0, method_id="voucher")
+            return True
+        self._on_method_changed(max(self._group.index, 0))
+        return True
+
+    def _on_apply_voucher(self):
+        self.apply_voucher_code(self._voucher_input.text())
+
+    def unlock_by_operator(self, pin: str, *, reason: str = "operator_override") -> bool:
+        """PIN-verified staff unlock for VIP, Free Event, or manual Cash/Static-QRIS."""
+        if not verify_operator_pin(pin):
+            self.logger.warning("Operator unlock rejected: invalid PIN")
+            return False
+        self._settled = True
+        self._stop_polling()
+        net = self._effective_price()
+        self.logger.info("Operator PIN verified — unlocking session (%s)", reason)
+        self._finalize_local_payment(net, method_id=reason)
+        return True
+
+    def _on_operator_unlock_click(self):
+        pin, ok = QInputDialog.getText(
+            self,
+            "Mode Operator (VIP / Free Event / Tunai)",
+            "Masukkan PIN Operator untuk membuka sesi tanpa menunggu QRIS:",
+            QLineEdit.Password,
+        )
+        if not ok:
+            return
+        if not self.unlock_by_operator(pin):
+            QMessageBox.warning(self, "PIN Salah", "PIN Operator tidak sesuai.")
 
     def hideEvent(self, event):
         self._stop_polling()
@@ -142,7 +246,7 @@ class PaymentScreen(BaseScreen):
         index = self._group.index if index < 0 else index
         key, label = METHODS[index]
         self._selected_method = label
-        price = float((self._package or {}).get("price", 0))
+        price = self._effective_price()
         self._total.setText(rupiah(price))
         is_cash, is_qris = key == "cash", key == "qr"
         self._qr.setVisible(is_qris)
@@ -268,6 +372,8 @@ class PaymentScreen(BaseScreen):
             package_name=(self._package or {}).get("name", "Default"),
             amount=self._amount,
             payment_method=method_id,
+            voucher_code=self._applied_voucher_code,
+            discount_amount=self._discount_amount,
         )
         pm.verify_payment(txn.id, self._amount)
         if mw is not None:
@@ -279,7 +385,7 @@ class PaymentScreen(BaseScreen):
 
     def _on_pay(self):
         """Handle payment confirmation / manual retry for live QRIS."""
-        price = float((self._package or {}).get("price", 0))
+        price = self._effective_price()
         key, _label = METHODS[max(self._group.index, 0)]
 
         # When live Midtrans QRIS is active, do NOT bypass payment verification

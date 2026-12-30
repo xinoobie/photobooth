@@ -229,6 +229,7 @@ class TestFourRoleRBAC:
         # Explicitly public routes (health, login, public gallery download/preview, webhooks/reconcile).
         public_paths = {
             "/api/health",
+            "/api/public/packages",
             "/api/auth/login",
             "/api/auth/pin",
             "/api/gallery/{gallery_id}",

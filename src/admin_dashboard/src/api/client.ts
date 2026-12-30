@@ -239,6 +239,16 @@ export const api = {
     api.get("/creative/frames"),
   createCreativeFrame: (body: { name: string; image_path: string; description?: string; category?: string; is_enabled?: boolean; price?: number }) =>
     api.post("/creative/frames", body),
+  uploadCreativeFrame: (body: {
+    name: string;
+    filename: string;
+    content_base64: string;
+    description?: string;
+    category?: string;
+    is_enabled?: boolean;
+    price?: number;
+  }): Promise<{ id: number; name: string; image_path: string; category?: string; is_enabled: boolean; size_bytes: number }> =>
+    api.post("/creative/frames/upload", body),
   updateCreativeFrame: (id: number, body: { is_enabled?: boolean; name?: string; price?: number }) =>
     api.put(`/creative/frames/${id}`, body),
   listCreativeLayouts: (): Promise<Array<{ id: number; name: string; type: string; width: number; height: number; photo_count: number; is_enabled: boolean }>> =>

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSlider, QVBoxLayout
+from PySide6.QtWidgets import (
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSlider, QVBoxLayout, QWidget,
+)
 
 from app_core.config import Config
 
@@ -25,33 +27,39 @@ class FilterScreen(BaseScreen):
 
     def setup_ui(self):
         lay = self.build_page("Pilih Filter")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(26)
-        grid.setVerticalSpacing(20)
+        grid_host = QWidget()
+        grid_host.setStyleSheet("background:transparent;")
+        grid = QGridLayout(grid_host)
+        grid.setHorizontalSpacing(22)
+        grid.setVerticalSpacing(18)
+        grid.setContentsMargins(12, 8, 12, 12)
         base = art.qimage_to_np(art.sample_portrait(340, 250, 0))
         cards = []
         for i, name in enumerate(self._filters):
             card = OptionCard(radius=24)
-            card.setMinimumSize(300, 130)
-            card.setMaximumWidth(400)
+            card.setMinimumSize(260, 185)
+            card.setMaximumWidth(360)
             v = QVBoxLayout(card)
             v.setContentsMargins(14, 14, 14, 10)
-            v.setSpacing(4)
+            v.setSpacing(6)
             tile = PhotoTile(art.np_to_qimage(art.apply_filter(base, name)), radius=16)
             tile.setCursor(Qt.ArrowCursor)
             tile.setAttribute(Qt.WA_TransparentForMouseEvents)
             v.addWidget(tile, 1)
             lbl = QLabel(name)
             lbl.setAlignment(Qt.AlignCenter)
-            lbl.setStyleSheet(heading(22, INK, 700))
+            lbl.setStyleSheet(heading(20, INK, 700))
             v.addWidget(lbl)
             grid.addWidget(card, i // self.COLUMNS, i % self.COLUMNS)
             cards.append(card)
-        holder = QHBoxLayout()
-        holder.addStretch(1)
-        holder.addLayout(grid)
-        holder.addStretch(1)
-        lay.addLayout(holder, 1)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self._scroll.setWidget(grid_host)
+        lay.addWidget(self._scroll, 1)
 
         # Filter intensity (applies to the live preview and the final photo).
         intensity_row = QHBoxLayout()

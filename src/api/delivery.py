@@ -164,9 +164,13 @@ def gallery_photos(
         orig_url = f"{base}?variant=original{token_q}"
         prev_url = f"{base}?variant=preview{token_q}"
         legacy_url = f"{base}{token_only_q}"
+        is_gif = Path(path).suffix.lower() == ".gif"
+        kind = "gif" if is_gif else ("strip" if i == 0 else "photo")
         photos.append({
             "index": i,
             "name": os.path.basename(path),
+            "kind": kind,
+            "is_gif": is_gif,
             "download_url": legacy_url,
             "original_url": orig_url,
             "preview_url": prev_url,
@@ -233,6 +237,15 @@ def download_photo(
     path = g.photo_paths[index]
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Photo file missing")
+    is_gif = Path(path).suffix.lower() == ".gif"
+    if is_gif:
+        # Preserve animated GIF frames in both preview and original download.
+        return FileResponse(
+            path,
+            media_type="image/gif",
+            filename=os.path.basename(path),
+            headers={"X-Delivery-Variant": variant},
+        )
     if variant == "preview":
         data = _render_preview_bytes(path)
         return Response(
@@ -284,21 +297,49 @@ def _render_mobile_gallery_html(g, token: Optional[str]) -> str:
         )
     else:
         gid = html.escape(g.gallery_id)
-        cards = []
-        for idx in range(len(g.photo_paths)):
+        hero_html = ""
+        gif_html = ""
+        shot_cards = []
+        for idx, p in enumerate(g.photo_paths):
             prev_u = f"/api/gallery/{gid}/download/{idx}?variant=preview{tok_q}"
             orig_u = f"/api/gallery/{gid}/download/{idx}?variant=original{tok_q}"
-            cards.append(
-                f'<div class="photo-card">'
-                f'<img src="{prev_u}" alt="Foto {idx + 1}" loading="lazy" />'
-                f'<a class="btn-sm" href="{orig_u}" download>Unduh Foto #{idx + 1}</a>'
-                f"</div>"
-            )
+            is_gif = Path(p).suffix.lower() == ".gif"
+            if is_gif and not gif_html:
+                gif_html = (
+                    '<section class="feature-card gif-card">'
+                    '<div class="tag">BOOMERANG GIF</div>'
+                    f'<img class="feature-img" src="{prev_u}" alt="Boomerang GIF" />'
+                    f'<a class="btn-secondary" href="{orig_u}" download>Simpan Boomerang GIF</a>'
+                    "</section>"
+                )
+            elif idx == 0 and not is_gif:
+                hero_html = (
+                    '<section class="feature-card hero-card">'
+                    '<div class="tag">PHOTO STRIP HD</div>'
+                    f'<img class="feature-img" src="{prev_u}" alt="Photo Strip" />'
+                    f'<a class="btn" href="{orig_u}" download>Simpan Photo Strip</a>'
+                    "</section>"
+                )
+            else:
+                shot_num = len(shot_cards) + 1
+                shot_cards.append(
+                    f'<div class="photo-card">'
+                    f'<img src="{prev_u}" alt="Foto HD {shot_num}" loading="lazy" />'
+                    f'<a class="btn-sm" href="{orig_u}" download>Unduh Foto #{shot_num}</a>'
+                    f"</div>"
+                )
         dl_all = f"/api/gallery/{gid}/download-all{tok_only}"
+        shots_section = (
+            '<h2 class="sec-title">Foto Individu HD</h2>'
+            f'<div class="grid">{"".join(shot_cards)}</div>'
+            if shot_cards
+            else ""
+        )
         body_html = (
-            f'<div class="actions"><a class="btn" href="{dl_all}" download>'
-            f"Unduh Semua Foto ({len(g.photo_paths)} .ZIP)</a></div>"
-            f'<div class="grid">{"".join(cards)}</div>'
+            f'<div class="actions"><a class="btn btn-zip" href="{dl_all}" download>'
+            f"Unduh Semua ({len(g.photo_paths)} file .ZIP)</a></div>"
+            f'<div class="features">{hero_html}{gif_html}</div>'
+            f"{shots_section}"
         )
 
     return (
@@ -306,25 +347,42 @@ def _render_mobile_gallery_html(g, token: Optional[str]) -> str:
         "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
         f"<title>{safe_title}</title>"
         "<style>"
-        "body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;}"
-        ".wrap{max-width:720px;margin:0 auto;padding:20px 16px 40px;}"
-        "header{text-align:center;margin-bottom:20px;}"
-        "h1{margin:0 0 6px;font-size:1.4rem;} .meta{color:#94a3b8;font-size:0.88rem;}"
-        ".badge{display:inline-block;background:#1e293b;border:1px solid #334155;"
-        "padding:4px 10px;border-radius:999px;font-weight:700;letter-spacing:0.08em;margin-top:8px;}"
-        ".actions{text-align:center;margin-bottom:20px;}"
-        ".btn,.btn-sm{display:inline-block;background:#6366f1;color:#fff;text-decoration:none;"
-        "border:none;border-radius:10px;padding:12px 20px;font-weight:600;cursor:pointer;}"
-        ".btn-sm{display:block;text-align:center;padding:9px 12px;margin-top:8px;font-size:0.9rem;}"
-        ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:14px;}"
-        ".photo-card{background:#1e293b;border-radius:14px;padding:10px;}"
-        ".photo-card img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;display:block;}"
-        ".card{background:#1e293b;border-radius:14px;padding:24px;text-align:center;}"
+        "*{box-sizing:border-box;}"
+        "body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;"
+        "background:radial-gradient(circle at top,#1e1b4b 0%,#0b1020 58%,#060913 100%);"
+        "color:#f8fafc;min-height:100vh;}"
+        ".wrap{max-width:760px;margin:0 auto;padding:24px 16px 56px;}"
+        "header{text-align:center;margin-bottom:22px;}"
+        ".brand{font-size:0.78rem;letter-spacing:0.22em;text-transform:uppercase;color:#a5b4fc;font-weight:700;}"
+        "h1{margin:6px 0;font-size:1.55rem;letter-spacing:-0.01em;} .meta{color:#94a3b8;font-size:0.86rem;}"
+        ".badge{display:inline-block;background:rgba(99,102,241,0.16);border:1px solid rgba(129,140,248,0.45);"
+        "color:#e0e7ff;padding:5px 14px;border-radius:999px;font-weight:700;letter-spacing:0.1em;margin-top:10px;}"
+        ".actions{text-align:center;margin-bottom:22px;}"
+        ".btn,.btn-secondary,.btn-sm{display:inline-block;text-decoration:none;border:none;border-radius:12px;"
+        "font-weight:700;cursor:pointer;transition:transform 0.12s ease;}"
+        ".btn{background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;padding:13px 22px;}"
+        ".btn-zip{width:100%;max-width:360px;box-shadow:0 10px 26px rgba(99,102,241,0.35);}"
+        ".btn-secondary{display:block;text-align:center;background:#0ea5e9;color:#fff;padding:12px 18px;margin-top:12px;}"
+        ".btn-sm{display:block;text-align:center;background:rgba(99,102,241,0.22);color:#e0e7ff;"
+        "border:1px solid rgba(129,140,248,0.35);padding:9px 12px;margin-top:8px;font-size:0.88rem;}"
+        ".features{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-bottom:24px;}"
+        ".feature-card{background:rgba(30,41,59,0.72);border:1px solid rgba(148,163,184,0.2);"
+        "border-radius:18px;padding:14px;backdrop-filter:blur(10px);text-align:center;}"
+        ".feature-card .btn{display:block;margin-top:12px;}"
+        ".tag{display:inline-block;font-size:0.72rem;font-weight:800;letter-spacing:0.12em;"
+        "color:#c7d2fe;background:rgba(99,102,241,0.22);padding:4px 10px;border-radius:999px;margin-bottom:10px;}"
+        ".feature-img{width:100%;max-height:460px;object-fit:contain;border-radius:12px;background:#020617;display:block;}"
+        ".sec-title{font-size:1.05rem;color:#cbd5e1;margin:8px 0 12px;}"
+        ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:12px;}"
+        ".photo-card{background:rgba(30,41,59,0.72);border:1px solid rgba(148,163,184,0.16);border-radius:14px;padding:10px;}"
+        ".photo-card img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:9px;display:block;}"
+        ".card{background:rgba(30,41,59,0.8);border:1px solid rgba(148,163,184,0.2);border-radius:16px;padding:24px;text-align:center;}"
         "input{width:100%;max-width:280px;padding:11px;border-radius:8px;border:1px solid #475569;"
-        "background:#0f172a;color:#fff;margin:10px 0;box-sizing:border-box;}"
+        "background:#0f172a;color:#fff;margin:10px 0;}"
         ".err{color:#f87171;font-size:0.9rem;}"
         "</style></head><body><div class='wrap'>"
-        f"<header><h1>{safe_title}</h1>"
+        "<header><div class='brand'>XINOOBIE PHOTOBOOTH</div>"
+        f"<h1>{safe_title}</h1>"
         f"<div class='meta'>Berlaku hingga: {safe_exp}</div>"
         f"<div class='badge'>Kode: {safe_code}</div></header>"
         f"{body_html}</div></body></html>"

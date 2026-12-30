@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from app_core.config import Config
 from camera_engine import get_camera_manager
@@ -39,6 +39,10 @@ class CountdownScreen(BaseScreen):
         self._pause_timer.timeout.connect(self._begin_next_shot)
         self._preview_timer = QTimer(self)
         self._preview_timer.timeout.connect(self._on_preview_tick)
+        self._flash_timer = QTimer(self)
+        self._flash_timer.timeout.connect(self._tick_flash)
+        self._flash_alpha = 0.0
+        self._flash_overlay: QWidget | None = None
 
         self._countdown_value = self.START_VALUE
         self._current_shot = 1
@@ -105,6 +109,41 @@ class CountdownScreen(BaseScreen):
         right.addStretch(1)
         body.addLayout(right, 4)
         lay.addLayout(body, 1)
+
+        # Full-screen studio shutter flash overlay (invisible until capture)
+        self._flash_overlay = QWidget(self)
+        self._flash_overlay.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._flash_overlay.setStyleSheet("background:rgba(255,255,255,0);")
+        self._flash_overlay.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._flash_overlay is not None:
+            self._flash_overlay.setGeometry(self.rect())
+
+    def _trigger_flash(self):
+        """Brief full-screen white studio flash on shutter capture (~240ms fade)."""
+        if self._flash_overlay is None:
+            return
+        self._flash_alpha = 0.92
+        self._flash_overlay.setGeometry(self.rect())
+        self._flash_overlay.setStyleSheet(
+            f"background:rgba(255,255,255,{int(self._flash_alpha * 255)});"
+        )
+        self._flash_overlay.show()
+        self._flash_overlay.raise_()
+        self._flash_timer.start(30)
+
+    def _tick_flash(self):
+        self._flash_alpha = max(0.0, self._flash_alpha - 0.14)
+        if self._flash_overlay is None or self._flash_alpha <= 0.02:
+            self._flash_timer.stop()
+            if self._flash_overlay is not None:
+                self._flash_overlay.hide()
+            return
+        self._flash_overlay.setStyleSheet(
+            f"background:rgba(255,255,255,{int(self._flash_alpha * 255)});"
+        )
 
     def showEvent(self, event):
         """Every visit starts a fresh multi-pose sequence (only after payment)."""
@@ -194,6 +233,9 @@ class CountdownScreen(BaseScreen):
         self._countdown_timer.stop()
         self._pause_timer.stop()
         self._preview_timer.stop()
+        self._flash_timer.stop()
+        if self._flash_overlay is not None:
+            self._flash_overlay.hide()
         super().hideEvent(event)
 
     def _start_shot_countdown(self):
@@ -302,6 +344,7 @@ class CountdownScreen(BaseScreen):
             self._current_shot,
             self._total_shots,
         )
+        self._trigger_flash()
         self._capture_single_shot()
         self._refresh_thumb_strip()
 

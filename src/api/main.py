@@ -298,6 +298,32 @@ async def create_session(
 
 # ── packages ────────────────────────────────────────────────────────────────
 
+@app.get("/api/public/packages")
+async def list_public_packages(
+    session: AsyncSession = Depends(_session),
+):
+    """Read-only enabled package catalog for the customer kiosk UI."""
+    from database.models import Package
+
+    result = await session.execute(
+        select(Package).where(Package.is_enabled).order_by(Package.id)
+    )
+    rows = result.scalars().all()
+    return [
+        {
+            "id": p.id,
+            "name": p.name,
+            "description": p.description,
+            "photo_count": p.photo_count,
+            "price": float(p.price or 0),
+            "retake_limit": p.retake_limit,
+            "print_quota": p.print_quota,
+            "category": p.category,
+        }
+        for p in rows
+    ]
+
+
 @app.get("/api/packages", dependencies=[Depends(require_operator)])
 async def list_packages(
     enabled_only: bool = True,

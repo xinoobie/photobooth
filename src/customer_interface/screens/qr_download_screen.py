@@ -20,6 +20,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMessageBox, QVBoxLayout
 
 from app_core.config import Config
+from image_processing_engine import create_boomerang_gif
 
 from .. import art
 from qr_engine import QRManager
@@ -89,8 +90,21 @@ class QRCodeDownloadScreen(BaseScreen):
         session_id = getattr(mw, "session_id", None) or "S-UNKNOWN"
 
         try:
-            # 1) Persist the finished card to storage.
+            # 1) Persist the finished card + animated Boomerang GIF + raw HD shots.
             photo_path = self._save_final_card(mw, session_id)
+            raw_shots = [
+                str(p)
+                for p in (getattr(mw, "captured_photos", None) or [])
+                if p and os.path.isfile(str(p))
+            ]
+            gif_path = self._build_boomerang_gif(session_id, raw_shots)
+
+            gallery_paths: list[str] = [photo_path]
+            if gif_path:
+                gallery_paths.append(gif_path)
+            for shot in raw_shots:
+                if shot not in gallery_paths:
+                    gallery_paths.append(shot)
 
             # 2) Digital gallery + QR code (real signed mobile web gallery URL).
             qr = QRManager()
@@ -98,7 +112,7 @@ class QRCodeDownloadScreen(BaseScreen):
                 session_id=session_id,
                 creator_id="booth_operator",
                 title=f"Session {session_id}",
-                photo_paths=[photo_path],
+                photo_paths=gallery_paths,
                 days_to_expire=self.EXPIRES_DAYS,
                 is_public=False,
             )
@@ -108,12 +122,14 @@ class QRCodeDownloadScreen(BaseScreen):
             qr_base = config.qr_delivery_base_url
             gallery_url = f"{qr_base}/g/{gallery.gallery_id}?token={token}"
 
-            # 3) Queue the finished card for cloud delivery (offline-safe).
+            # 3) Queue the finished card + GIF for cloud delivery (offline-safe).
             try:
                 from storage_engine.upload_queue import UploadQueue
 
                 queue = UploadQueue()
                 queue.enqueue(session_id, gallery.gallery_id, photo_path)
+                if gif_path:
+                    queue.enqueue(session_id, gallery.gallery_id, gif_path)
                 queue.process_pending()
             except Exception as exc:  # delivery must never break the session
                 self.logger.warning("Cloud delivery enqueue failed: %s", exc)
@@ -126,12 +142,13 @@ class QRCodeDownloadScreen(BaseScreen):
             self._qr.set_data(self._gallery_url)
             self._strip.set_pixmap(self.result_pixmap(420))
             code_part = f"Kode: {gallery.share_code}  ·  " if gallery.share_code else ""
+            bonus_part = "Termasuk Photo Strip + Boomerang GIF + Foto HD\n" if gif_path else ""
             if qr_base.startswith("https://"):
                 net_hint = "Bisa discan dari HP mana saja (4G/5G / Wi-Fi)"
             else:
                 net_hint = f"Pastikan HP di Wi-Fi yang sama ({qr_base})"
             self._note.setText(
-                f"{code_part}Berlaku {self.EXPIRES_DAYS} hari\n{net_hint}"
+                f"{bonus_part}{code_part}Berlaku {self.EXPIRES_DAYS} hari\n{net_hint}"
             )
         except Exception as exc:
             # Never crash/exit the kiosk after printing finishes.
@@ -146,6 +163,18 @@ class QRCodeDownloadScreen(BaseScreen):
             self._note.setText(
                 f"Foto sudah tersimpan lokal ({session_id}). Silakan hubungi operator jika QR gagal dimuat."
             )
+
+    def _build_boomerang_gif(self, session_id: str, raw_shots: list[str]) -> str | None:
+        """Create an animated Boomerang GIF from 2+ captured shots (never raises)."""
+        if len(raw_shots) < 2:
+            return None
+        try:
+            gif_dest = config.data_dir / "photos" / str(session_id) / f"boomerang_{session_id}.gif"
+            out = create_boomerang_gif(raw_shots, gif_dest)
+            return str(out)
+        except Exception as exc:
+            self.logger.warning("Boomerang GIF creation skipped for %s: %s", session_id, exc)
+            return None
 
     def _save_final_card(self, mw, session_id: str) -> str:
         """Render the finished card and place it in storage, returning its path."""

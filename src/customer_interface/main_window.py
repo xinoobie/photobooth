@@ -8,17 +8,19 @@ from __future__ import annotations
 import sys
 import os
 import logging
+import webbrowser
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QStackedWidget, QVBoxLayout,
+    QApplication, QDialog, QInputDialog, QLineEdit, QMainWindow, QStackedWidget, QVBoxLayout,
     QWidget, QLabel, QPushButton, QFileDialog, QMessageBox,
     QFrame,
 )
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QFont, QGuiApplication, QScreen
+from PySide6.QtGui import QFont, QGuiApplication, QKeySequence, QScreen, QShortcut
 
 from app_core.config import Config
+from app_core.security import verify_operator_pin
 from app_core.utils import generate_session_id
 from app_core.logging_config import get_logger
 from .staff_controls import OperatingMode, StaffAssistController
@@ -84,6 +86,10 @@ class MainApplicationWindow(QMainWindow):
 
         # Set fullscreen
         self._enter_fullscreen()
+
+        # Discreet keyboard shortcut for staff/operator quick menu
+        self._admin_shortcut = QShortcut(QKeySequence("Ctrl+Shift+A"), self)
+        self._admin_shortcut.activated.connect(self.open_operator_menu)
 
         # Timer for periodic checks (camera status, session timer, etc.)
         self._timer = QTimer(self)
@@ -170,6 +176,76 @@ class MainApplicationWindow(QMainWindow):
             raise ValueError(f"Unsupported operating mode: {mode!r}")
         self.logger.info("Operating mode set: %s", self.operating_mode)
         return self.operating_mode
+
+    def verify_and_execute_operator_action(self, pin: str, action: str) -> bool:
+        """PIN-gated operator action executor (also used by automated tests)."""
+        if not verify_operator_pin(pin):
+            self.logger.warning("Operator menu PIN rejected for action=%s", action)
+            return False
+        if action == "open_admin":
+            url = f"{Config.instance().delivery_base_url.rstrip('/')}/"
+            webbrowser.open(url)
+            return True
+        if action == "reset_session":
+            self.reset_session()
+            return True
+        if action == "toggle_fullscreen":
+            if self.isFullScreen():
+                self.showNormal()
+            else:
+                self.showFullScreen()
+            return True
+        if action == "quit":
+            self.close()
+            return True
+        raise ValueError(f"Unknown operator action: {action!r}")
+
+    def open_operator_menu(self) -> None:
+        """Prompt for Operator PIN, then open the discreet staff quick menu."""
+        pin, ok = QInputDialog.getText(
+            self,
+            "Akses Operator Xinoobie",
+            "Masukkan PIN Operator:",
+            QLineEdit.Password,
+        )
+        if not ok:
+            return
+        if not verify_operator_pin(pin):
+            QMessageBox.warning(self, "PIN Salah", "PIN Operator tidak sesuai.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Menu Operator Xinoobie")
+        dlg.setMinimumWidth(360)
+        box = QVBoxLayout(dlg)
+        box.setSpacing(10)
+        box.setContentsMargins(20, 20, 20, 20)
+        title = QLabel("Kontrol Operator Kiosk")
+        title.setStyleSheet("font-size:18px;font-weight:700;")
+        box.addWidget(title)
+
+        actions = [
+            ("Buka Admin Dashboard (Browser)", "open_admin"),
+            ("Reset Sesi Pelanggan ke Beranda", "reset_session"),
+            ("Toggle Fullscreen / Windowed", "toggle_fullscreen"),
+            ("Keluar Aplikasi Kiosk", "quit"),
+        ]
+        for label, act in actions:
+            btn = QPushButton(label)
+            btn.setMinimumHeight(44)
+            btn.clicked.connect(
+                lambda _checked=False, a=act, p=pin, d=dlg: (
+                    d.accept(),
+                    self.verify_and_execute_operator_action(p, a),
+                )
+            )
+            box.addWidget(btn)
+
+        close_btn = QPushButton("Tutup")
+        close_btn.setMinimumHeight(40)
+        close_btn.clicked.connect(dlg.reject)
+        box.addWidget(close_btn)
+        dlg.exec()
 
     def reset_session(self) -> None:
         """Reset all per-session state and return to the Welcome screen."""
